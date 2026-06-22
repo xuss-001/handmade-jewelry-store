@@ -1,7 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { createOrder } from '@/lib/api/orders'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createOrder, type CreatedOrder } from '@/lib/api/orders'
 import { createPaymentIntent } from '@/lib/api/payments'
 import { useCheckoutItems } from '@/store/cart.store'
 import { useAuthStore } from '@/store/auth.store'
@@ -15,11 +15,14 @@ interface InitiateCheckoutResult {
   isLoading: boolean
   error: Error | null
   retry: () => void
+  /** Server-validated order data — always use this for display + payment amounts. */
+  order: CreatedOrder | null
 }
 
 /**
  * Creates an Order and a Stripe PaymentIntent when the payment step mounts.
- * Supports retry on failure.
+ * Supports retry on failure. Uses a request version counter to prevent
+ * stale responses from overwriting newer results when retries overlap.
  */
 export function useInitiateCheckout(
   addressValues: CheckoutAddressFormValues,
@@ -30,16 +33,21 @@ export function useInitiateCheckout(
   const accessToken = useAuthStore((state) => state.accessToken)
   const userId = decodeAuthUser(accessToken)?.userId
 
-  const [orderId, setOrderId] = useState<string | null>(null)
+  const [order, setOrder] = useState<CreatedOrder | null>(null)
   const [clientSecret, setClientSecret] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
+  const requestVersionRef = useRef(0)
+
   const initiate = useCallback(async () => {
-    let isCancelled = false
+    const myVersion = ++requestVersionRef.current
+
     setIsLoading(true)
     setError(null)
+    setOrder(null)
+    setClientSecret(null)
 
     try {
       const orderPayload = buildOrderPayload(checkoutItems, addressValues, shippingCost, {
@@ -48,37 +56,44 @@ export function useInitiateCheckout(
       })
       const createdOrder = await createOrder(orderPayload)
 
-      if (isCancelled) return
+      if (requestVersionRef.current !== myVersion) return
 
       const paymentIntent = await createPaymentIntent({ orderId: createdOrder.id })
 
-      if (isCancelled) return
+      if (requestVersionRef.current !== myVersion) return
 
-      setOrderId(createdOrder.id)
+      setOrder(createdOrder)
       setClientSecret(paymentIntent.clientSecret)
     } catch (caughtError) {
-      if (!isCancelled) {
-        setError(caughtError instanceof Error ? caughtError : new Error('Checkout init failed'))
-      }
+      if (requestVersionRef.current !== myVersion) return
+      setError(caughtError instanceof Error ? caughtError : new Error('Checkout init failed'))
     } finally {
-      if (!isCancelled) setIsLoading(false)
-    }
-
-    return () => {
-      isCancelled = true
+      if (requestVersionRef.current === myVersion) {
+        setIsLoading(false)
+      }
     }
   }, [checkoutItems, addressValues, shippingCost, userId, loyaltyPointsToRedeem])
 
   useEffect(() => {
-    const cleanup = initiate()
-    return () => {
-      if (typeof cleanup === 'function') cleanup()
-    }
+    initiate()
   }, [initiate, retryCount])
+
+  useEffect(() => {
+    return () => {
+      ++requestVersionRef.current
+    }
+  }, [])
 
   const retry = useCallback(() => {
     setRetryCount((prev) => prev + 1)
   }, [])
 
-  return { orderId, clientSecret, isLoading, error, retry }
+  return {
+    orderId: order?.id ?? null,
+    clientSecret,
+    isLoading,
+    error,
+    retry,
+    order,
+  }
 }

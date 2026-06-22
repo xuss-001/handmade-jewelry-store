@@ -40,7 +40,22 @@ export interface CreateOrderPayload {
 export interface CreatedOrder {
   id: string
   status: string
+  subtotal: number
+  shippingCost: number
   total: number
+  loyaltyPointsUsed: number
+  items: Array<{
+    id: string
+    productId: string
+    quantity: number
+    price: number
+    productSnapshot: {
+      title: string
+      slug: string
+      sku?: string
+      image?: string
+    }
+  }>
 }
 
 export interface OrderItem {

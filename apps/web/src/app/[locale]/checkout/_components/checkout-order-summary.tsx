@@ -1,6 +1,8 @@
 'use client'
 
+import { useMemo } from 'react'
 import { useTranslations } from 'next-intl'
+import { type CreatedOrder } from '@/lib/api/orders'
 import { useCheckoutItems, useCheckoutTotalPrice } from '@/store/cart.store'
 import { calculateInstallmentPreview } from '@/lib/installment-preview'
 import {
@@ -17,9 +19,18 @@ interface CheckoutOrderSummaryProps {
   shippingCost?: number
   /** The shipping option currently selected by the user. Affects delivery date display. */
   selectedOption?: ShippingOption
+  /** Server-validated order — when provided, takes precedence over cart-local prices. */
+  serverValidatedOrder?: CreatedOrder | null
+  /** Applied loyalty discount in USD, from server validation. */
+  loyaltyDiscountUsd?: number
 }
 
-export function CheckoutOrderSummary({ shippingCost, selectedOption }: CheckoutOrderSummaryProps) {
+export function CheckoutOrderSummary({
+  shippingCost,
+  selectedOption,
+  serverValidatedOrder,
+  loyaltyDiscountUsd = 0,
+}: CheckoutOrderSummaryProps) {
   const t = useTranslations('checkoutPage')
   const cartItems = useCheckoutItems()
   const cartSubtotal = useCheckoutTotalPrice()
@@ -31,8 +42,45 @@ export function CheckoutOrderSummary({ shippingCost, selectedOption }: CheckoutO
   // Use the passed option for display; fall back to default when no selection yet (step 1)
   const displayOption: ShippingOption = selectedOption ?? defaultOption
 
-  const resolvedShippingCost = shippingCost ?? calculateShippingCost(displayOption, cartSubtotal)
-  const orderTotal = cartSubtotal + resolvedShippingCost
+  // When the server has validated the order, use its numbers for everything.
+  // Before server response, fall back to cart values (loading / earlier steps).
+  const { displayItems, displaySubtotal, displayShippingCost, displayTotal } = useMemo(() => {
+    if (serverValidatedOrder) {
+      const items = serverValidatedOrder.items.map((item) => ({
+        productId: item.productId,
+        title: item.productSnapshot.title,
+        slug: item.productSnapshot.slug,
+        image: item.productSnapshot.image,
+        price: item.price,
+        quantity: item.quantity,
+        productionDays: 0,
+        material: '',
+        stockType: 'IN_STOCK' as const,
+      }))
+      return {
+        displayItems: items,
+        displaySubtotal: serverValidatedOrder.subtotal,
+        displayShippingCost: serverValidatedOrder.shippingCost,
+        displayTotal: serverValidatedOrder.total,
+      }
+    }
+
+    const resolvedShipping = shippingCost ?? calculateShippingCost(displayOption, cartSubtotal)
+    const cartTotal = cartSubtotal + resolvedShipping - loyaltyDiscountUsd
+    return {
+      displayItems: cartItems,
+      displaySubtotal: cartSubtotal,
+      displayShippingCost: resolvedShipping,
+      displayTotal: Math.max(0, Number(cartTotal.toFixed(2))),
+    }
+  }, [
+    serverValidatedOrder,
+    shippingCost,
+    displayOption,
+    cartSubtotal,
+    cartItems,
+    loyaltyDiscountUsd,
+  ])
 
   // Order ETA breakdown — see docs/18_PRODUCTION_VS_SHIPPING_ETA.md.
   // We attribute time to its source so customers can tell which leg ran long
@@ -49,7 +97,7 @@ export function CheckoutOrderSummary({ shippingCost, selectedOption }: CheckoutO
         <h2 className="mb-4 text-base font-semibold text-foreground">{t('orderSummary')}</h2>
 
         <ul role="list" className="space-y-3">
-          {cartItems.map((cartItem) => (
+          {displayItems.map((cartItem) => (
             <li key={cartItem.productId} className="flex justify-between text-sm">
               <span className="text-foreground">
                 {cartItem.title}
@@ -67,21 +115,29 @@ export function CheckoutOrderSummary({ shippingCost, selectedOption }: CheckoutO
         <div className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
           <div className="flex justify-between text-muted-foreground">
             <span>{t('subtotal')}</span>
-            <data value={cartSubtotal}>${cartSubtotal.toFixed(2)}</data>
+            <data value={displaySubtotal}>${displaySubtotal.toFixed(2)}</data>
           </div>
           <div className="flex justify-between text-muted-foreground">
             <span>{t('shipping')}</span>
-            <data value={resolvedShippingCost}>
-              {resolvedShippingCost === 0 ? (
+            <data value={displayShippingCost}>
+              {displayShippingCost === 0 ? (
                 <span className="text-green-600 dark:text-green-400">{t('shippingFree')}</span>
               ) : (
-                `$${resolvedShippingCost.toFixed(2)}`
+                `$${displayShippingCost.toFixed(2)}`
               )}
             </data>
           </div>
+          {loyaltyDiscountUsd > 0 && serverValidatedOrder && (
+            <div className="flex justify-between text-muted-foreground">
+              <span>{t('loyaltyDiscount')}</span>
+              <data value={-loyaltyDiscountUsd} className="text-green-600 dark:text-green-400">
+                -${loyaltyDiscountUsd.toFixed(2)}
+              </data>
+            </div>
+          )}
           <div className="flex justify-between border-t border-border pt-2 font-semibold text-foreground">
             <span>{t('total')}</span>
-            <data value={orderTotal}>${orderTotal.toFixed(2)}</data>
+            <data value={displayTotal}>${displayTotal.toFixed(2)}</data>
           </div>
         </div>
 
@@ -98,7 +154,7 @@ export function CheckoutOrderSummary({ shippingCost, selectedOption }: CheckoutO
         {/* BNPL installment preview — Stripe handles real eligibility at the
             payment step; this is a marketing nudge for in-range orders (#101). */}
         {(() => {
-          const installmentPreview = calculateInstallmentPreview(orderTotal)
+          const installmentPreview = calculateInstallmentPreview(displayTotal)
           return installmentPreview ? (
             <p className="mt-3 text-xs text-muted-foreground">
               {t('installmentPreview', {

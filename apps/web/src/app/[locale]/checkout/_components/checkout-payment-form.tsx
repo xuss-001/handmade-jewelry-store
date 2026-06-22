@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import { Elements } from '@stripe/react-stripe-js'
 import { useLocale, useTranslations } from 'next-intl'
-import { useCheckoutTotalPrice } from '@/store/cart.store'
 import { stripePromise } from '@/lib/stripe'
 import { CheckoutOrderSummary } from './checkout-order-summary'
 import { CheckoutSteps } from './checkout-steps'
@@ -11,6 +10,7 @@ import { CheckoutStripeForm } from './checkout-stripe-form'
 import { useInitiateCheckout } from './hooks/use-initiate-checkout'
 import type { ShippingOption } from '../_lib/shipping-options'
 import type { CheckoutAddressFormValues } from './checkout-address-schema'
+import { Button } from '@/components/ui/button'
 
 // stripePromise is loaded once at module level via the shared helper, which
 // throws in production if the publishable key is missing — see lib/stripe.ts.
@@ -33,18 +33,16 @@ export function CheckoutPaymentForm({
 }: CheckoutPaymentFormProps) {
   const t = useTranslations('checkoutPage')
   const locale = useLocale()
-  const checkoutTotalPrice = useCheckoutTotalPrice()
-  const loyaltyDiscountUsd = loyaltyPointsToRedeem / 100
-  const totalInCents = Math.max(
-    0,
-    Math.round((checkoutTotalPrice + shippingCost - loyaltyDiscountUsd) * 100),
-  )
 
-  const { orderId, clientSecret, isLoading, error, retry } = useInitiateCheckout(
+  const { orderId, clientSecret, isLoading, error, retry, order } = useInitiateCheckout(
     addressValues,
     shippingCost,
     loyaltyPointsToRedeem,
   )
+
+  // Always use the server-validated total — never the cart-local one.
+  const totalInCents = order ? Math.round(order.total * 100) : 0
+  const loyaltyDiscountUsd = order ? order.loyaltyPointsUsed / 100 : 0
 
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -104,7 +102,7 @@ export function CheckoutPaymentForm({
             </div>
           )}
 
-          {clientSecret && orderId && stripePromise !== null && (
+          {clientSecret && orderId && stripePromise !== null && order && (
             <Elements
               stripe={stripePromise}
               options={{
@@ -129,7 +127,12 @@ export function CheckoutPaymentForm({
         </div>
       </div>
 
-      <CheckoutOrderSummary shippingCost={shippingCost} selectedOption={selectedShippingOption} />
+      <CheckoutOrderSummary
+        shippingCost={shippingCost}
+        selectedOption={selectedShippingOption}
+        serverValidatedOrder={order}
+        loyaltyDiscountUsd={loyaltyDiscountUsd}
+      />
     </div>
   )
 }

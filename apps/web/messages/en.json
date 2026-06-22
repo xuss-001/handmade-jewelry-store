@@ -271,6 +271,7 @@
     "subtotal": "Subtotal",
     "shipping": "Shipping",
     "shippingFree": "FREE",
+    "loyaltyDiscount": "Loyalty discount",
     "total": "Total",
     "submitError": "Something went wrong. Please try again.",
     "estimatedDelivery": "Estimated delivery: {date}",
