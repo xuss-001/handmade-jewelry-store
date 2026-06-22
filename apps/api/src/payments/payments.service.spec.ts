@@ -159,8 +159,12 @@ describe('PaymentsService', () => {
     })
 
     it('throws ForbiddenException when guest provides wrong token', async () => {
-      const guestOrder = buildMockOrder({ userId: null, guestToken: GUEST_TOKEN })
-      mockPrismaService.order.findUnique.mockResolvedValueOnce(guestOrder)
+      const paidGuestOrder = buildMockOrder({
+        userId: null,
+        guestToken: GUEST_TOKEN,
+        status: 'PAID',
+      })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(paidGuestOrder)
       const wrongToken = '00000000-0000-0000-0000-000000000000'
 
       await expect(paymentsService.createPaymentIntent(ORDER_ID, null, wrongToken)).rejects.toThrow(
@@ -170,6 +174,30 @@ describe('PaymentsService', () => {
 
     it('throws ForbiddenException when no authenticated user and no guestToken provided', async () => {
       mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, null)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
+    it('temporarily allows PENDING guest orders without guestToken (fallback for frontend migration)', async () => {
+      const guestOrder = buildMockOrder({ userId: null, guestToken: GUEST_TOKEN })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(guestOrder)
+      mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
+      mockPrismaService.payment.create.mockResolvedValueOnce({})
+
+      const result = await paymentsService.createPaymentIntent(ORDER_ID, null)
+
+      expect(result).toEqual({ clientSecret: CLIENT_SECRET })
+    })
+
+    it('rejects non-PENDING guest orders without guestToken (no fallback for paid/shipped orders)', async () => {
+      const paidGuestOrder = buildMockOrder({
+        userId: null,
+        guestToken: GUEST_TOKEN,
+        status: 'PAID',
+      })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(paidGuestOrder)
 
       await expect(paymentsService.createPaymentIntent(ORDER_ID, null)).rejects.toThrow(
         ForbiddenException,

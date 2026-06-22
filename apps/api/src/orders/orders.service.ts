@@ -283,7 +283,13 @@ export class OrdersService {
   }
 
   private validateOrderAccess(
-    order: { userId: string | null; guestEmail: string | null; guestToken: string | null },
+    order: {
+      id: string
+      userId: string | null
+      guestEmail: string | null
+      guestToken: string | null
+      status: OrderStatus
+    },
     currentUser?: UserWithRole | null,
     guestToken?: string,
   ) {
@@ -298,6 +304,15 @@ export class OrdersService {
     }
 
     if (guestToken && order.guestToken && order.guestToken === guestToken) {
+      return
+    }
+
+    // ⚠️ Temporary fallback — allows PENDING guest orders without a valid guestToken
+    // Remove once frontend stores and forwards the guestToken on all requests.
+    if (order.userId === null && order.status === OrderStatus.PENDING) {
+      this.logger.warn(
+        `Temporary access granted to PENDING guest order ${order.id} without valid guestToken — frontend migration in progress`,
+      )
       return
     }
 

@@ -324,7 +324,8 @@ describe('OrdersService', () => {
     })
 
     it('throws ForbiddenException when guest provides wrong token', async () => {
-      mockPrismaService.order.findUnique.mockResolvedValue(mockGuestOrder)
+      const paidGuestOrder = { ...mockGuestOrder, status: OrderStatus.PAID }
+      mockPrismaService.order.findUnique.mockResolvedValue(paidGuestOrder)
       const wrongToken = '00000000-0000-0000-0000-000000000000'
 
       await expect(ordersService.findOneById('order-guest', null, wrongToken)).rejects.toThrow(
@@ -347,10 +348,29 @@ describe('OrdersService', () => {
       await expect(ordersService.findOneById('order-1', null)).rejects.toThrow(ForbiddenException)
     })
 
-    it('throws ForbiddenException when guest order accessed without guestToken', async () => {
+    it('temporarily allows PENDING guest orders without guestToken (fallback for frontend migration)', async () => {
       mockPrismaService.order.findUnique.mockResolvedValue(mockGuestOrder)
 
+      const order = await ordersService.findOneById('order-guest', null)
+
+      expect(order.id).toBe('order-guest')
+    })
+
+    it('rejects non-PENDING guest orders without guestToken (no fallback for paid/shipped orders)', async () => {
+      const paidGuestOrder = { ...mockGuestOrder, status: OrderStatus.PAID }
+      mockPrismaService.order.findUnique.mockResolvedValue(paidGuestOrder)
+
       await expect(ordersService.findOneById('order-guest', null)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
+    it('rejects non-PENDING guest orders even with wrong guestToken', async () => {
+      const shippedGuestOrder = { ...mockGuestOrder, status: OrderStatus.SHIPPED }
+      mockPrismaService.order.findUnique.mockResolvedValue(shippedGuestOrder)
+      const wrongToken = '00000000-0000-0000-0000-000000000000'
+
+      await expect(ordersService.findOneById('order-guest', null, wrongToken)).rejects.toThrow(
         ForbiddenException,
       )
     })
