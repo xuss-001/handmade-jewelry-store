@@ -4,7 +4,6 @@ import { ProductStatus, StockType } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import type Stripe from 'stripe'
 import { PrismaService } from '../prisma/prisma.service'
-import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 import { PaymentsService } from './payments.service'
 import {
@@ -43,12 +42,6 @@ const buildMockPaymentIntent = (overrides: Partial<Stripe.PaymentIntent> = {}) =
     ...overrides,
   }) as Stripe.PaymentIntent
 
-const buildMockSiteSettingsService = () => ({
-  getSettings: jest.fn().mockResolvedValue({
-    freeShippingThresholdCents: 5000,
-  }),
-})
-
 beforeEach(async () => {
   if (!process.env.CI) return
   await $allureSuite('api/payments')
@@ -71,7 +64,6 @@ describe('PaymentsService', () => {
       }
     }
   }
-  let mockSiteSettingsService: ReturnType<typeof buildMockSiteSettingsService>
 
   beforeEach(async () => {
     mockPrismaService = {
@@ -89,8 +81,6 @@ describe('PaymentsService', () => {
       },
     }
 
-    mockSiteSettingsService = buildMockSiteSettingsService()
-
     mockPrismaService.product.findMany.mockResolvedValue([
       {
         id: 'prod-1',
@@ -105,7 +95,6 @@ describe('PaymentsService', () => {
         PaymentsService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StripeService, useValue: mockStripeService },
-        { provide: SiteSettingsService, useValue: mockSiteSettingsService },
       ],
     }).compile()
 

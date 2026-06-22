@@ -6,7 +6,6 @@ import {
   NotFoundException,
 } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
-import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 
 @Injectable()
@@ -16,7 +15,6 @@ export class PaymentsService {
   constructor(
     private readonly prismaService: PrismaService,
     private readonly stripeService: StripeService,
-    private readonly siteSettingsService: SiteSettingsService,
   ) {}
 
   async createPaymentIntent(orderId: string): Promise<{ clientSecret: string }> {
@@ -97,8 +95,6 @@ export class PaymentsService {
     }
 
     verifiedSubtotal = Number(verifiedSubtotal.toFixed(2))
-    const siteSettings = await this.siteSettingsService.getSettings()
-    const freeShippingThreshold = siteSettings.freeShippingThresholdCents / 100
     const storedSubtotal = Number(order.subtotal)
     const subtotalDiff = Math.abs(verifiedSubtotal - storedSubtotal)
     if (subtotalDiff > 0.01) {
@@ -107,14 +103,12 @@ export class PaymentsService {
       )
     }
 
-    let verifiedShippingCost = Number(order.shippingCost)
-    const storedShippingCost = Number(order.shippingCost)
-    if (storedShippingCost === 0 && verifiedSubtotal < freeShippingThreshold) {
-      this.logger.warn(
-        `Payment shipping verification — free shipping claimed but subtotal $${verifiedSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}, applying $5.99`,
-      )
-      verifiedShippingCost = 5.99
-    }
+    // Trust the order's shippingCost — it was finalised against the site settings
+    // snapshot that existed at order-creation time.  We must NOT re-check the
+    // free-shipping threshold here because site settings can be updated between
+    // order creation and payment, leading to inconsistent shipping charges on
+    // either side of the flow.
+    const verifiedShippingCost = Number(order.shippingCost)
 
     const verifiedTotalPreLoyalty = Number((verifiedSubtotal + verifiedShippingCost).toFixed(2))
     const loyaltyDiscount = order.loyaltyPointsUsed / 100

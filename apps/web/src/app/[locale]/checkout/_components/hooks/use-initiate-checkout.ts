@@ -21,8 +21,15 @@ interface InitiateCheckoutResult {
 
 /**
  * Creates an Order and a Stripe PaymentIntent when the payment step mounts.
- * Supports retry on failure. Uses a request version counter to prevent
- * stale responses from overwriting newer results when retries overlap.
+ *
+ * Two-stage retry semantics (prevents orphan orders):
+ *   1. If `createOrder` fails → retry starts clean from stage 1.
+ *   2. If `createPaymentIntent` fails (order was already persisted) → retry
+ *      skips straight to stage 2 and reuses the existing `order`, avoiding
+ *      a duplicate (orphan) order row in the database.
+ *
+ * A request-version counter still guards against concurrent / stale responses
+ * from overwriting newer state when the user spams retry.
  */
 export function useInitiateCheckout(
   addressValues: CheckoutAddressFormValues,
@@ -39,6 +46,8 @@ export function useInitiateCheckout(
   const [error, setError] = useState<Error | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
+  /** Survives re-renders — never reset the staged order on state change. */
+  const stagedOrderRef = useRef<CreatedOrder | null>(null)
   const requestVersionRef = useRef(0)
 
   const initiate = useCallback(async () => {
@@ -46,27 +55,39 @@ export function useInitiateCheckout(
 
     setIsLoading(true)
     setError(null)
-    setOrder(null)
-    setClientSecret(null)
 
     try {
-      const orderPayload = buildOrderPayload(checkoutItems, addressValues, shippingCost, {
-        userId,
-        loyaltyPointsToRedeem,
-      })
-      const createdOrder = await createOrder(orderPayload)
+      // ---- Stage 1: create the order (only if not already staged) ---------
+      let currentOrder: CreatedOrder | null = stagedOrderRef.current
+
+      if (!currentOrder) {
+        const orderPayload = buildOrderPayload(checkoutItems, addressValues, shippingCost, {
+          userId,
+          loyaltyPointsToRedeem,
+        })
+        currentOrder = await createOrder(orderPayload)
+
+        if (requestVersionRef.current !== myVersion) return
+
+        // Stage the order immediately so a payment-intent failure can reuse it.
+        // If createOrder throws we never reach here, so stagedOrderRef stays
+        // null and the next retry goes through stage 1 again.
+        stagedOrderRef.current = currentOrder
+        setOrder(currentOrder)
+      }
+
+      // ---- Stage 2: create the PaymentIntent ------------------------------
+      const paymentIntent = await createPaymentIntent({ orderId: currentOrder.id })
 
       if (requestVersionRef.current !== myVersion) return
 
-      const paymentIntent = await createPaymentIntent({ orderId: createdOrder.id })
-
-      if (requestVersionRef.current !== myVersion) return
-
-      setOrder(createdOrder)
       setClientSecret(paymentIntent.clientSecret)
     } catch (caughtError) {
       if (requestVersionRef.current !== myVersion) return
-      setError(caughtError instanceof Error ? caughtError : new Error('Checkout init failed'))
+
+      const finalError =
+        caughtError instanceof Error ? caughtError : new Error('Checkout init failed')
+      setError(finalError)
     } finally {
       if (requestVersionRef.current === myVersion) {
         setIsLoading(false)
