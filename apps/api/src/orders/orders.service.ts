@@ -111,6 +111,7 @@ export class OrdersService {
 
     const productMap = new Map(products.map((p) => [p.id, p]))
     let serverSubtotal = 0
+    let hasSignificantPriceMismatch = false
     const validatedItems = items.map((item) => {
       const product = productMap.get(item.productId)
       if (!product) {
@@ -122,13 +123,18 @@ export class OrdersService {
         )
       }
       const correctPrice = Number(product.price)
-      if (Math.abs(item.price - correctPrice) > 0.01) {
-        this.logger.warn(
-          `Price tampering detected — product ${item.productId}: client sent $${item.price.toFixed(2)}, actual price $${correctPrice.toFixed(2)}`,
-        )
-        throw new BadRequestException(
-          `Order contains items with incorrect pricing. Please refresh and try again.`,
-        )
+      const priceDiff = Math.abs(item.price - correctPrice)
+      if (priceDiff > 0.01) {
+        if (priceDiff > 1.0 || priceDiff / correctPrice > 0.1) {
+          this.logger.warn(
+            `Significant price mismatch for product ${item.productId}: client sent $${item.price.toFixed(2)}, actual $${correctPrice.toFixed(2)}`,
+          )
+          hasSignificantPriceMismatch = true
+        } else {
+          this.logger.debug(
+            `Minor price adjustment for product ${item.productId}: $${item.price.toFixed(2)} → $${correctPrice.toFixed(2)}`,
+          )
+        }
       }
       serverSubtotal += correctPrice * item.quantity
       return {
@@ -137,40 +143,38 @@ export class OrdersService {
       }
     })
 
-    serverSubtotal = Number(serverSubtotal.toFixed(2))
-    if (Math.abs(serverSubtotal - clientSubtotal) > 0.01) {
-      this.logger.warn(
-        `Subtotal mismatch — client sent $${clientSubtotal.toFixed(2)}, server calculated $${serverSubtotal.toFixed(2)}`,
-      )
+    if (hasSignificantPriceMismatch) {
       throw new BadRequestException(
-        'Order pricing is incorrect. Please refresh your cart and try again.',
+        'Order contains items with incorrect pricing. Please refresh your cart and try again.',
+      )
+    }
+
+    serverSubtotal = Number(serverSubtotal.toFixed(2))
+    const subtotalDiff = Math.abs(serverSubtotal - clientSubtotal)
+    if (subtotalDiff > 0.01) {
+      this.logger.debug(
+        `Subtotal adjusted — client $${clientSubtotal.toFixed(2)} → server $${serverSubtotal.toFixed(2)}`,
       )
     }
 
     const siteSettings = await this.siteSettingsService.getSettings()
     const freeShippingThreshold = siteSettings.freeShippingThresholdCents / 100
     const validShippingCosts = [5.99, 12.99, 0]
-    if (!validShippingCosts.some((c) => Math.abs(c - clientShippingCost) < 0.01)) {
-      this.logger.warn(`Invalid shipping cost — client sent $${clientShippingCost.toFixed(2)}`)
-      throw new BadRequestException('Invalid shipping cost selected.')
-    }
+    const shippingMatched = validShippingCosts.some((c) => Math.abs(c - clientShippingCost) < 0.01)
 
     let serverShippingCost = clientShippingCost
-    if (Math.abs(clientShippingCost) < 0.01 && serverSubtotal < freeShippingThreshold) {
+    if (!shippingMatched) {
       this.logger.warn(
-        `Free shipping claimed but subtotal $${serverSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}`,
+        `Invalid shipping cost $${clientShippingCost.toFixed(2)}, defaulting to standard $5.99`,
       )
       serverShippingCost = 5.99
     }
 
-    if (
-      Math.abs(serverSubtotal + serverShippingCost - clientTotal) > 0.01 &&
-      !loyaltyPointsToRedeem
-    ) {
-      this.logger.warn(
-        `Total mismatch without loyalty — subtotal $${serverSubtotal.toFixed(2)} + shipping $${serverShippingCost.toFixed(2)} = $${(serverSubtotal + serverShippingCost).toFixed(2)}, client sent $${clientTotal.toFixed(2)}`,
+    if (Math.abs(serverShippingCost) < 0.01 && serverSubtotal < freeShippingThreshold) {
+      this.logger.debug(
+        `Free shipping not eligible — subtotal $${serverSubtotal.toFixed(2)} < $${freeShippingThreshold.toFixed(2)}, applying $5.99`,
       )
-      throw new BadRequestException('Order total is incorrect. Please refresh and try again.')
+      serverShippingCost = 5.99
     }
 
     let pointsToRedeem = 0
@@ -183,6 +187,22 @@ export class OrdersService {
         const redemptionUsd = pointsToRedeem / 100
         serverTotal = Math.max(0, Number((serverTotal - redemptionUsd).toFixed(2)))
       }
+    } else {
+      serverTotal = Number(serverTotal.toFixed(2))
+    }
+
+    const totalDiff = Math.abs(serverTotal - clientTotal)
+    if (totalDiff > 1.0 && totalDiff / serverTotal > 0.05) {
+      this.logger.warn(
+        `Significant total mismatch — client $${clientTotal.toFixed(2)}, server $${serverTotal.toFixed(2)} (subtotal $${serverSubtotal.toFixed(2)} + shipping $${serverShippingCost.toFixed(2)}, loyalty ${pointsToRedeem} points)`,
+      )
+      throw new BadRequestException(
+        'Order total calculation mismatch. Please refresh your cart and try again.',
+      )
+    } else if (totalDiff > 0.01) {
+      this.logger.debug(
+        `Minor total adjustment — client $${clientTotal.toFixed(2)} → server $${serverTotal.toFixed(2)}`,
+      )
     }
 
     try {

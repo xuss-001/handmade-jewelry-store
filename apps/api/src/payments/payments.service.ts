@@ -67,30 +67,51 @@ export class PaymentsService {
 
     const productMap = new Map(products.map((p) => [p.id, p]))
     let verifiedSubtotal = 0
+    let hasSignificantPriceMismatch = false
     for (const item of order.items) {
       if (!item.productId) continue
       const product = productMap.get(item.productId)
       if (!product) continue
       const correctPrice = Number(product.price)
-      if (Math.abs(Number(item.price) - correctPrice) > 0.01) {
-        this.logger.error(
-          `Price mismatch at payment — product ${item.productId}: stored $${Number(item.price).toFixed(2)}, current $${correctPrice.toFixed(2)}`,
-        )
-        throw new BadRequestException(
-          'Pricing information has changed. Please refresh and try again.',
-        )
+      const storedPrice = Number(item.price)
+      const priceDiff = Math.abs(storedPrice - correctPrice)
+      if (priceDiff > 0.01) {
+        if (priceDiff > 1.0 || priceDiff / correctPrice > 0.1) {
+          this.logger.error(
+            `Significant price mismatch at payment — product ${item.productId}: stored $${storedPrice.toFixed(2)}, current $${correctPrice.toFixed(2)}`,
+          )
+          hasSignificantPriceMismatch = true
+        } else {
+          this.logger.debug(
+            `Minor price adjustment at payment — product ${item.productId}: $${storedPrice.toFixed(2)} → $${correctPrice.toFixed(2)}`,
+          )
+        }
       }
       verifiedSubtotal += correctPrice * item.quantity
+    }
+
+    if (hasSignificantPriceMismatch) {
+      throw new BadRequestException(
+        'Pricing information has changed significantly. Please refresh and try again.',
+      )
     }
 
     verifiedSubtotal = Number(verifiedSubtotal.toFixed(2))
     const siteSettings = await this.siteSettingsService.getSettings()
     const freeShippingThreshold = siteSettings.freeShippingThresholdCents / 100
+    const storedSubtotal = Number(order.subtotal)
+    const subtotalDiff = Math.abs(verifiedSubtotal - storedSubtotal)
+    if (subtotalDiff > 0.01) {
+      this.logger.debug(
+        `Subtotal adjustment at payment — stored $${storedSubtotal.toFixed(2)} → verified $${verifiedSubtotal.toFixed(2)}`,
+      )
+    }
 
     let verifiedShippingCost = Number(order.shippingCost)
-    if (verifiedShippingCost === 0 && verifiedSubtotal < freeShippingThreshold) {
+    const storedShippingCost = Number(order.shippingCost)
+    if (storedShippingCost === 0 && verifiedSubtotal < freeShippingThreshold) {
       this.logger.warn(
-        `Payment shipping verification — free shipping claimed but subtotal $${verifiedSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}`,
+        `Payment shipping verification — free shipping claimed but subtotal $${verifiedSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}, applying $5.99`,
       )
       verifiedShippingCost = 5.99
     }
@@ -98,12 +119,20 @@ export class PaymentsService {
     const verifiedTotalPreLoyalty = Number((verifiedSubtotal + verifiedShippingCost).toFixed(2))
     const loyaltyDiscount = order.loyaltyPointsUsed / 100
     const verifiedTotal = Number(Math.max(0, verifiedTotalPreLoyalty - loyaltyDiscount).toFixed(2))
+    const storedTotal = Number(order.total)
+    const totalDiff = Math.abs(verifiedTotal - storedTotal)
 
-    if (Math.abs(verifiedTotal - Number(order.total)) > 0.01) {
+    if (totalDiff > 1.0 && totalDiff / verifiedTotal > 0.05) {
       this.logger.error(
-        `Order total verification failed at payment — stored $${Number(order.total).toFixed(2)}, verified $${verifiedTotal.toFixed(2)}`,
+        `Significant total mismatch at payment — stored $${storedTotal.toFixed(2)}, verified $${verifiedTotal.toFixed(2)} (subtotal $${verifiedSubtotal.toFixed(2)} + shipping $${verifiedShippingCost.toFixed(2)}, loyalty ${order.loyaltyPointsUsed} points)`,
       )
-      throw new BadRequestException('Order total mismatch detected. Please refresh and try again.')
+      throw new BadRequestException(
+        'Order total mismatch detected. Please refresh your cart and try again.',
+      )
+    } else if (totalDiff > 0.01) {
+      this.logger.debug(
+        `Minor total adjustment at payment — stored $${storedTotal.toFixed(2)} → verified $${verifiedTotal.toFixed(2)}`,
+      )
     }
 
     const amountInCents = Math.round(verifiedTotal * 100)

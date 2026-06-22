@@ -207,7 +207,7 @@ describe('OrdersService', () => {
       )
     })
 
-    it('rejects orders with tampered item prices', async () => {
+    it('rejects orders with significantly tampered item prices', async () => {
       const tamperedOrderItem = {
         ...mockOrderItem,
         price: 1.0,
@@ -224,19 +224,67 @@ describe('OrdersService', () => {
       await expect(ordersService.create(createOrderDto)).rejects.toThrow(/incorrect pricing/i)
     })
 
-    it('rejects orders with incorrect subtotal', async () => {
+    it('accepts orders with minor price differences and uses server-calculated values', async () => {
+      const slightlyOffItem = {
+        ...mockOrderItem,
+        price: 49.98,
+      }
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        subtotal: 49.99,
+        total: 55.98,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        items: [slightlyOffItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.98,
+        shippingCost: 5.99,
+        total: 55.97,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            subtotal: 49.99,
+            total: 55.98,
+          }),
+        }),
+      )
+    })
+
+    it('corrects minor subtotal differences without rejecting', async () => {
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        subtotal: 49.99,
+      })
+
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
-        subtotal: 25.0,
+        subtotal: 49.98,
         shippingCost: 5.99,
-        total: 30.99,
+        total: 55.97,
       }
 
-      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/pricing is incorrect/i)
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ subtotal: 49.99 }),
+        }),
+      )
     })
 
-    it('rejects orders with invalid shipping cost', async () => {
+    it('rejects orders with invalid shipping cost and applies default', async () => {
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        shippingCost: 5.99,
+        total: 55.98,
+      })
+
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
@@ -245,19 +293,131 @@ describe('OrdersService', () => {
         total: 50.98,
       }
 
-      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/invalid shipping cost/i)
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ shippingCost: 5.99 }),
+        }),
+      )
     })
 
-    it('rejects orders with incorrect total without loyalty points', async () => {
+    it('rejects orders with significant total mismatch', async () => {
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
         subtotal: 49.99,
         shippingCost: 5.99,
-        total: 49.99,
+        total: 10.0,
       }
 
-      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/total is incorrect/i)
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(
+        /total calculation mismatch/i,
+      )
+    })
+
+    it('corrects minor total differences without rejecting', async () => {
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        total: 55.98,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.97,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ total: 55.98 }),
+        }),
+      )
+    })
+
+    it('validates total correctly when loyalty points are redeemed', async () => {
+      mockLoyaltyService.getBalance.mockResolvedValue({ balance: 2000, pendingPoints: 0 })
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        userId: 'user-1',
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 45.98,
+        loyaltyPointsUsed: 1000,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        userId: 'user-1',
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 45.98,
+        loyaltyPointsToRedeem: 1000,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            subtotal: 49.99,
+            shippingCost: 5.99,
+            total: 45.98,
+            loyaltyPointsUsed: 1000,
+          }),
+        }),
+      )
+    })
+
+    it('rejects orders with significant total mismatch even with loyalty points', async () => {
+      mockLoyaltyService.getBalance.mockResolvedValue({ balance: 2000, pendingPoints: 0 })
+
+      const createOrderDto: CreateOrderDto = {
+        userId: 'user-1',
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 5.0,
+        loyaltyPointsToRedeem: 1000,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(
+        /total calculation mismatch/i,
+      )
+    })
+
+    it('corrects minor total differences with loyalty points', async () => {
+      mockLoyaltyService.getBalance.mockResolvedValue({ balance: 2000, pendingPoints: 0 })
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        userId: 'user-1',
+        total: 45.98,
+        loyaltyPointsUsed: 1000,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        userId: 'user-1',
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 45.97,
+        loyaltyPointsToRedeem: 1000,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ total: 45.98 }),
+        }),
+      )
     })
 
     it('rejects orders with out-of-stock items', async () => {

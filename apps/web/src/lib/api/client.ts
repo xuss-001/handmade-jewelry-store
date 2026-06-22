@@ -23,19 +23,18 @@ export async function apiClient<T>(path: string, options?: RequestInit): Promise
   })
 
   if (!response.ok) {
-    let errorMessage = `${response.status}: ${response.statusText} — ${path}`
+    let errorMessage = `${response.statusText} — please try again or contact support`
     try {
       const errorBody = (await response.json()) as { message?: string | string[] }
       if (errorBody.message) {
-        const bodyMessage = Array.isArray(errorBody.message)
+        errorMessage = Array.isArray(errorBody.message)
           ? errorBody.message.join(', ')
           : errorBody.message
-        errorMessage = `${response.status}: ${bodyMessage}`
       }
     } catch {
       // response body is not JSON — keep default message
     }
-    throw new ApiError(response.status, `API ${errorMessage}`)
+    throw new ApiError(response.status, errorMessage)
   }
 
   if (response.status === 204) return undefined as T

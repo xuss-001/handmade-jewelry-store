@@ -40,7 +40,7 @@ export function CheckoutPaymentForm({
     Math.round((checkoutTotalPrice + shippingCost - loyaltyDiscountUsd) * 100),
   )
 
-  const { orderId, clientSecret, isLoading, error } = useInitiateCheckout(
+  const { orderId, clientSecret, isLoading, error, retry } = useInitiateCheckout(
     addressValues,
     shippingCost,
     loyaltyPointsToRedeem,
@@ -75,6 +75,20 @@ export function CheckoutPaymentForm({
             >
               <p className="text-sm font-medium text-destructive">{t('initiateCheckoutError')}</p>
               <p className="mt-1 text-xs text-muted-foreground">{error.message}</p>
+              <div className="mt-4 flex gap-2">
+                <Button type="button" size="sm" onClick={retry} disabled={isLoading}>
+                  {t('retry')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onBack}
+                  disabled={isLoading}
+                >
+                  {t('back')}
+                </Button>
+              </div>
             </div>
           )}
 

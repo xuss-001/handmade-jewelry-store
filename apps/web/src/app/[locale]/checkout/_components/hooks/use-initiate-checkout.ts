@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { createOrder } from '@/lib/api/orders'
 import { createPaymentIntent } from '@/lib/api/payments'
 import { useCheckoutItems } from '@/store/cart.store'
@@ -14,11 +14,12 @@ interface InitiateCheckoutResult {
   clientSecret: string | null
   isLoading: boolean
   error: Error | null
+  retry: () => void
 }
 
 /**
  * Creates an Order and a Stripe PaymentIntent when the payment step mounts.
- * Called once — repeated calls are prevented by the orderId guard.
+ * Supports retry on failure.
  */
 export function useInitiateCheckout(
   addressValues: CheckoutAddressFormValues,
@@ -33,42 +34,51 @@ export function useInitiateCheckout(
   const [clientSecret, setClientSecret] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
 
-  useEffect(() => {
+  const initiate = useCallback(async () => {
     let isCancelled = false
+    setIsLoading(true)
+    setError(null)
 
-    async function initiate() {
-      try {
-        const orderPayload = buildOrderPayload(checkoutItems, addressValues, shippingCost, {
-          userId,
-          loyaltyPointsToRedeem,
-        })
-        const createdOrder = await createOrder(orderPayload)
+    try {
+      const orderPayload = buildOrderPayload(checkoutItems, addressValues, shippingCost, {
+        userId,
+        loyaltyPointsToRedeem,
+      })
+      const createdOrder = await createOrder(orderPayload)
 
-        if (isCancelled) return
+      if (isCancelled) return
 
-        const paymentIntent = await createPaymentIntent({ orderId: createdOrder.id })
+      const paymentIntent = await createPaymentIntent({ orderId: createdOrder.id })
 
-        if (isCancelled) return
+      if (isCancelled) return
 
-        setOrderId(createdOrder.id)
-        setClientSecret(paymentIntent.clientSecret)
-      } catch (caughtError) {
-        if (!isCancelled) {
-          setError(caughtError instanceof Error ? caughtError : new Error('Checkout init failed'))
-        }
-      } finally {
-        if (!isCancelled) setIsLoading(false)
+      setOrderId(createdOrder.id)
+      setClientSecret(paymentIntent.clientSecret)
+    } catch (caughtError) {
+      if (!isCancelled) {
+        setError(caughtError instanceof Error ? caughtError : new Error('Checkout init failed'))
       }
+    } finally {
+      if (!isCancelled) setIsLoading(false)
     }
-
-    initiate()
 
     return () => {
       isCancelled = true
     }
-    // Run once on mount — addressValues and shippingCost are stable when step 3 renders
+  }, [checkoutItems, addressValues, shippingCost, userId, loyaltyPointsToRedeem])
+
+  useEffect(() => {
+    const cleanup = initiate()
+    return () => {
+      if (typeof cleanup === 'function') cleanup()
+    }
+  }, [initiate, retryCount])
+
+  const retry = useCallback(() => {
+    setRetryCount((prev) => prev + 1)
   }, [])
 
-  return { orderId, clientSecret, isLoading, error }
+  return { orderId, clientSecret, isLoading, error, retry }
 }
