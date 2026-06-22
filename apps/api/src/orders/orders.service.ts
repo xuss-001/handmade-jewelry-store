@@ -8,6 +8,7 @@ import {
 import { Role, type User } from '@prisma/client'
 import { OrderStatus, PaymentStatus, Prisma, StockType } from '@prisma/client'
 import { Decimal, InputJsonValue } from '@prisma/client/runtime/library'
+import { randomUUID } from 'node:crypto'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { buildCsvDocument } from '../common/csv/csv-formatter'
 import { EmailService } from '../email/email.service'
@@ -122,6 +123,7 @@ export class OrdersService {
           data: {
             userId: userId ?? null,
             guestEmail: guestEmail ?? null,
+            guestToken: userId ? null : randomUUID(),
             subtotal,
             shippingCost,
             total: adjustedTotal,
@@ -261,7 +263,7 @@ export class OrdersService {
     })
   }
 
-  async findOneById(orderId: string, currentUser?: UserWithRole | null) {
+  async findOneById(orderId: string, currentUser?: UserWithRole | null, guestToken?: string) {
     const order = await this.prismaService.order.findUnique({
       where: { id: orderId },
       include: {
@@ -275,36 +277,42 @@ export class OrdersService {
       throw new NotFoundException(`Order with id "${orderId}" not found`)
     }
 
-    this.validateOrderAccess(order, currentUser)
+    this.validateOrderAccess(order, currentUser, guestToken)
 
     return order
   }
 
   private validateOrderAccess(
-    order: { userId: string | null; guestEmail: string | null },
+    order: { userId: string | null; guestEmail: string | null; guestToken: string | null },
     currentUser?: UserWithRole | null,
+    guestToken?: string,
   ) {
-    if (!currentUser) {
-      throw new ForbiddenException('Authentication required to access this order')
+    if (currentUser) {
+      if (currentUser.role === Role.ADMIN) {
+        return
+      }
+
+      if (order.userId && order.userId === currentUser.id) {
+        return
+      }
     }
 
-    if (currentUser.role === Role.ADMIN) {
+    if (guestToken && order.guestToken && order.guestToken === guestToken) {
       return
     }
 
-    if (order.userId && order.userId === currentUser.id) {
-      return
-    }
-
-    throw new ForbiddenException('You do not have permission to access this order')
+    throw new ForbiddenException(
+      'You do not have permission to access this order. Please log in or provide a valid guest token.',
+    )
   }
 
   async updateStatus(
     orderId: string,
     updateOrderStatusDto: UpdateOrderStatusDto,
     currentUser?: UserWithRole | null,
+    guestToken?: string,
   ) {
-    const order = await this.findOneById(orderId, currentUser)
+    const order = await this.findOneById(orderId, currentUser, guestToken)
 
     if (!isValidOrderStatusTransition(order.status, updateOrderStatusDto.status)) {
       throw new BadRequestException(
@@ -364,8 +372,9 @@ export class OrdersService {
     orderId: string,
     updateOrderTrackingDto: UpdateOrderTrackingDto,
     currentUser?: UserWithRole | null,
+    guestToken?: string,
   ) {
-    await this.findOneById(orderId, currentUser)
+    await this.findOneById(orderId, currentUser, guestToken)
 
     return this.prismaService.order.update({
       where: { id: orderId },

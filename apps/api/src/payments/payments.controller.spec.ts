@@ -52,7 +52,30 @@ describe('PaymentsController', () => {
       )
 
       expect(result).toEqual({ clientSecret: CLIENT_SECRET })
-      expect(mockPaymentsService.createPaymentIntent).toHaveBeenCalledWith('order_123', mockUser)
+      expect(mockPaymentsService.createPaymentIntent).toHaveBeenCalledWith(
+        'order_123',
+        mockUser,
+        undefined,
+      )
+    })
+
+    it('delegates to PaymentsService with guestToken for guest checkout (no user)', async () => {
+      mockPaymentsService.createPaymentIntent.mockResolvedValueOnce({
+        clientSecret: CLIENT_SECRET,
+      })
+      const guestToken = '123e4567-e89b-12d3-a456-426614174000'
+
+      const result = await paymentsController.createPaymentIntent(
+        { orderId: 'order_123', guestToken },
+        null,
+      )
+
+      expect(result).toEqual({ clientSecret: CLIENT_SECRET })
+      expect(mockPaymentsService.createPaymentIntent).toHaveBeenCalledWith(
+        'order_123',
+        null,
+        guestToken,
+      )
     })
   })
 })

@@ -100,12 +100,22 @@ describe('OrdersController', () => {
   })
 
   describe('findOne()', () => {
-    it('delegates to OrdersService.findOneById with the id param and current user', async () => {
+    it('delegates to OrdersService.findOneById with the id param, current user, and no guestToken', async () => {
       mockOrdersService.findOneById.mockResolvedValue(mockOrder)
 
       const result = await ordersController.findOne('order-1', mockUser)
 
-      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-1', mockUser)
+      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-1', mockUser, undefined)
+      expect(result).toEqual(mockOrder)
+    })
+
+    it('delegates to OrdersService.findOneById with guestToken when provided (guest checkout)', async () => {
+      mockOrdersService.findOneById.mockResolvedValue(mockOrder)
+      const guestToken = '123e4567-e89b-12d3-a456-426614174000'
+
+      const result = await ordersController.findOne('order-1', null, guestToken)
+
+      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-1', null, guestToken)
       expect(result).toEqual(mockOrder)
     })
   })

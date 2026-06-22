@@ -42,9 +42,12 @@ const mockOrderItem = {
   productSnapshot: { title: 'Silver Ring', slug: 'silver-ring' },
 }
 
+const mockGuestToken = '123e4567-e89b-12d3-a456-426614174000'
+
 const mockCreatedOrder = {
   id: 'order-1',
   userId: mockUser.id,
+  guestToken: null,
   status: OrderStatus.PENDING,
   subtotal: 99.98,
   shippingCost: 5.0,
@@ -57,6 +60,14 @@ const mockCreatedOrder = {
   ],
   createdAt: new Date(),
   updatedAt: new Date(),
+}
+
+const mockGuestOrder = {
+  ...mockCreatedOrder,
+  id: 'order-guest',
+  userId: null,
+  guestEmail: 'guest@example.com',
+  guestToken: mockGuestToken,
 }
 
 type TransactionCallback = (tx: typeof mockPrismaService) => Promise<unknown>
@@ -149,8 +160,12 @@ describe('OrdersService', () => {
       expect(order.statusHistory[0]?.toStatus).toBe(OrderStatus.PENDING)
     })
 
-    it('creates a guest order when userId is not provided', async () => {
-      mockPrismaService.order.create.mockResolvedValue({ ...mockCreatedOrder, userId: null })
+    it('creates a guest order when userId is not provided and generates a guestToken', async () => {
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        userId: null,
+        guestToken: mockGuestToken,
+      })
 
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
@@ -160,12 +175,43 @@ describe('OrdersService', () => {
         total: 104.98,
       }
 
-      const order = await ordersService.create(createOrderDto)
+      const order = (await ordersService.create(createOrderDto)) as unknown as {
+        userId: unknown
+        guestToken: unknown
+      }
 
       expect(order.userId).toBeNull()
+      expect(order.guestToken).toBe(mockGuestToken)
       expect(mockPrismaService.order.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ userId: null }),
+          data: expect.objectContaining({
+            userId: null,
+            guestToken: expect.any(String),
+          }),
+        }),
+      )
+    })
+
+    it('does not generate guestToken for user orders', async () => {
+      mockPrismaService.order.create.mockResolvedValue(mockCreatedOrder)
+
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 99.98,
+        shippingCost: 5.0,
+        total: 104.98,
+        userId: mockUser.id,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            userId: mockUser.id,
+            guestToken: null,
+          }),
         }),
       )
     })
@@ -269,6 +315,23 @@ describe('OrdersService', () => {
       expect(order.id).toBe('order-1')
     })
 
+    it('allows guest to access their own order with correct guestToken', async () => {
+      mockPrismaService.order.findUnique.mockResolvedValue(mockGuestOrder)
+
+      const order = await ordersService.findOneById('order-guest', null, mockGuestToken)
+
+      expect(order.id).toBe('order-guest')
+    })
+
+    it('throws ForbiddenException when guest provides wrong token', async () => {
+      mockPrismaService.order.findUnique.mockResolvedValue(mockGuestOrder)
+      const wrongToken = '00000000-0000-0000-0000-000000000000'
+
+      await expect(ordersService.findOneById('order-guest', null, wrongToken)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
     it('throws ForbiddenException when user tries to access another user order', async () => {
       const otherUserOrder = { ...mockCreatedOrder, userId: 'other-user-id' }
       mockPrismaService.order.findUnique.mockResolvedValue(otherUserOrder)
@@ -278,10 +341,18 @@ describe('OrdersService', () => {
       )
     })
 
-    it('throws ForbiddenException when no authenticated user provided', async () => {
+    it('throws ForbiddenException when no authenticated user and no guestToken provided', async () => {
       mockPrismaService.order.findUnique.mockResolvedValue(mockCreatedOrder)
 
       await expect(ordersService.findOneById('order-1', null)).rejects.toThrow(ForbiddenException)
+    })
+
+    it('throws ForbiddenException when guest order accessed without guestToken', async () => {
+      mockPrismaService.order.findUnique.mockResolvedValue(mockGuestOrder)
+
+      await expect(ordersService.findOneById('order-guest', null)).rejects.toThrow(
+        ForbiddenException,
+      )
     })
 
     it('throws NotFoundException when order does not exist', async () => {

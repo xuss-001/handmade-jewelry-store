@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common'
 import { Role, type User } from '@prisma/client'
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard'
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard'
 import { RolesGuard } from '../auth/guards/roles.guard'
 import { CurrentUser } from '../common/decorators/current-user.decorator'
 import { Roles } from '../common/decorators/roles.decorator'
@@ -44,9 +45,13 @@ export class OrdersController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
-  findOne(@Param('id') orderId: string, @CurrentUser() user: User) {
-    return this.ordersService.findOneById(orderId, user)
+  @UseGuards(OptionalJwtAuthGuard)
+  findOne(
+    @Param('id') orderId: string,
+    @CurrentUser() user: User | null,
+    @Query('guestToken') guestToken?: string,
+  ) {
+    return this.ordersService.findOneById(orderId, user, guestToken)
   }
 
   @Patch(':id/status')

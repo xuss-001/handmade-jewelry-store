@@ -20,6 +20,7 @@ import {
 const ORDER_ID = 'order_test_123'
 const STRIPE_INTENT_ID = 'pi_test_abc'
 const CLIENT_SECRET = 'pi_test_abc_secret_xyz'
+const GUEST_TOKEN = '123e4567-e89b-12d3-a456-426614174000'
 
 const mockUser = {
   id: 'user-1',
@@ -39,6 +40,7 @@ const buildMockOrder = (overrides: Record<string, unknown> = {}) => ({
   total: new Decimal('49.98'),
   payment: null,
   userId: mockUser.id,
+  guestToken: null,
   ...overrides,
 })
 
@@ -145,7 +147,28 @@ describe('PaymentsService', () => {
       )
     })
 
-    it('throws ForbiddenException when no authenticated user provided', async () => {
+    it('allows guest with correct guestToken to create PaymentIntent for their order', async () => {
+      const guestOrder = buildMockOrder({ userId: null, guestToken: GUEST_TOKEN })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(guestOrder)
+      mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
+      mockPrismaService.payment.create.mockResolvedValueOnce({})
+
+      const result = await paymentsService.createPaymentIntent(ORDER_ID, null, GUEST_TOKEN)
+
+      expect(result).toEqual({ clientSecret: CLIENT_SECRET })
+    })
+
+    it('throws ForbiddenException when guest provides wrong token', async () => {
+      const guestOrder = buildMockOrder({ userId: null, guestToken: GUEST_TOKEN })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(guestOrder)
+      const wrongToken = '00000000-0000-0000-0000-000000000000'
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, null, wrongToken)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
+    it('throws ForbiddenException when no authenticated user and no guestToken provided', async () => {
       mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
 
       await expect(paymentsService.createPaymentIntent(ORDER_ID, null)).rejects.toThrow(

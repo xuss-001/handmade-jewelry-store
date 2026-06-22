@@ -21,6 +21,7 @@ export class PaymentsService {
   async createPaymentIntent(
     orderId: string,
     currentUser?: UserWithRole | null,
+    guestToken?: string,
   ): Promise<{ clientSecret: string }> {
     const order = await this.prismaService.order.findUnique({
       where: { id: orderId },
@@ -31,7 +32,7 @@ export class PaymentsService {
       throw new NotFoundException(`Order ${orderId} not found`)
     }
 
-    this.validateOrderAccess(order, currentUser)
+    this.validateOrderAccess(order, currentUser, guestToken)
 
     if (order.status !== 'PENDING') {
       throw new BadRequestException(
@@ -86,21 +87,27 @@ export class PaymentsService {
     return { clientSecret: stripePaymentIntent.client_secret }
   }
 
-  private validateOrderAccess(order: { userId: string | null }, currentUser?: UserWithRole | null) {
-    if (!currentUser) {
-      throw new ForbiddenException('Authentication required to create a payment intent')
+  private validateOrderAccess(
+    order: { userId: string | null; guestToken: string | null },
+    currentUser?: UserWithRole | null,
+    guestToken?: string,
+  ) {
+    if (currentUser) {
+      if (currentUser.role === Role.ADMIN) {
+        return
+      }
+
+      if (order.userId && order.userId === currentUser.id) {
+        return
+      }
     }
 
-    if (currentUser.role === Role.ADMIN) {
-      return
-    }
-
-    if (order.userId && order.userId === currentUser.id) {
+    if (guestToken && order.guestToken && order.guestToken === guestToken) {
       return
     }
 
     throw new ForbiddenException(
-      'You do not have permission to create a payment intent for this order',
+      'You do not have permission to create a payment intent for this order. Please log in or provide a valid guest token.',
     )
   }
 }
