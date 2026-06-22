@@ -44,14 +44,19 @@ export class OrdersController {
   }
 
   @Get(':id')
-  findOne(@Param('id') orderId: string) {
-    return this.ordersService.findOneById(orderId)
+  @UseGuards(JwtAuthGuard)
+  findOne(@Param('id') orderId: string, @CurrentUser() user: User) {
+    return this.ordersService.findOneById(orderId, user)
   }
 
   @Patch(':id/status')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(Role.ADMIN)
-  updateStatus(@Param('id') orderId: string, @Body() updateOrderStatusDto: UpdateOrderStatusDto) {
-    return this.ordersService.updateStatus(orderId, updateOrderStatusDto)
+  updateStatus(
+    @Param('id') orderId: string,
+    @Body() updateOrderStatusDto: UpdateOrderStatusDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.ordersService.updateStatus(orderId, updateOrderStatusDto, user)
   }
 }

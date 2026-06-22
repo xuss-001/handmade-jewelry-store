@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing'
+import { Role, type User } from '@prisma/client'
 import { PaymentsController } from './payments.controller'
 import { PaymentsService } from './payments.service'
 import {
@@ -8,6 +9,12 @@ import {
 } from 'allure-js-commons'
 
 const CLIENT_SECRET = 'pi_test_secret_xyz'
+
+const mockUser = {
+  id: 'user-1',
+  email: 'user@example.com',
+  role: Role.USER,
+} as User
 
 beforeEach(async () => {
   if (!process.env.CI) return
@@ -34,15 +41,18 @@ describe('PaymentsController', () => {
   })
 
   describe('createPaymentIntent', () => {
-    it('delegates to PaymentsService and returns clientSecret', async () => {
+    it('delegates to PaymentsService with orderId and current user, returns clientSecret', async () => {
       mockPaymentsService.createPaymentIntent.mockResolvedValueOnce({
         clientSecret: CLIENT_SECRET,
       })
 
-      const result = await paymentsController.createPaymentIntent({ orderId: 'order_123' })
+      const result = await paymentsController.createPaymentIntent(
+        { orderId: 'order_123' },
+        mockUser,
+      )
 
       expect(result).toEqual({ clientSecret: CLIENT_SECRET })
-      expect(mockPaymentsService.createPaymentIntent).toHaveBeenCalledWith('order_123')
+      expect(mockPaymentsService.createPaymentIntent).toHaveBeenCalledWith('order_123', mockUser)
     })
   })
 })

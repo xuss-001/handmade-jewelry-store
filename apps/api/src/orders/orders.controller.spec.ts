@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing'
-import { OrderStatus } from '@prisma/client'
+import { OrderStatus, Role, type User } from '@prisma/client'
 import { CreateOrderDto } from './dto/create-order.dto'
 import { OrderQueryDto } from './dto/order-query.dto'
 import { UpdateOrderStatusDto } from './dto/update-order-status.dto'
@@ -10,6 +10,12 @@ import {
   subSuite as $allureSubSuite,
   severity as $allureSeverity,
 } from 'allure-js-commons'
+
+const mockUser = {
+  id: 'user-1',
+  email: 'user@example.com',
+  role: Role.USER,
+} as User
 
 const mockOrdersService = {
   create: jest.fn(),
@@ -94,25 +100,29 @@ describe('OrdersController', () => {
   })
 
   describe('findOne()', () => {
-    it('delegates to OrdersService.findOneById with the id param', async () => {
+    it('delegates to OrdersService.findOneById with the id param and current user', async () => {
       mockOrdersService.findOneById.mockResolvedValue(mockOrder)
 
-      const result = await ordersController.findOne('order-1')
+      const result = await ordersController.findOne('order-1', mockUser)
 
-      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-1')
+      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-1', mockUser)
       expect(result).toEqual(mockOrder)
     })
   })
 
   describe('updateStatus()', () => {
-    it('delegates to OrdersService.updateStatus with id and DTO', async () => {
+    it('delegates to OrdersService.updateStatus with id, DTO and current user', async () => {
       const updateOrderStatusDto: UpdateOrderStatusDto = { status: OrderStatus.PAID }
       const updatedOrder = { ...mockOrder, status: OrderStatus.PAID }
       mockOrdersService.updateStatus.mockResolvedValue(updatedOrder)
 
-      const result = await ordersController.updateStatus('order-1', updateOrderStatusDto)
+      const result = await ordersController.updateStatus('order-1', updateOrderStatusDto, mockUser)
 
-      expect(mockOrdersService.updateStatus).toHaveBeenCalledWith('order-1', updateOrderStatusDto)
+      expect(mockOrdersService.updateStatus).toHaveBeenCalledWith(
+        'order-1',
+        updateOrderStatusDto,
+        mockUser,
+      )
       expect(result).toEqual(updatedOrder)
     })
   })

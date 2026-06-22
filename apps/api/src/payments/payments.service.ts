@@ -1,11 +1,15 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common'
+import { Role, type User } from '@prisma/client'
 import { PrismaService } from '../prisma/prisma.service'
 import { StripeService } from '../stripe/stripe.service'
+
+type UserWithRole = Pick<User, 'id' | 'role'>
 
 @Injectable()
 export class PaymentsService {
@@ -14,7 +18,10 @@ export class PaymentsService {
     private readonly stripeService: StripeService,
   ) {}
 
-  async createPaymentIntent(orderId: string): Promise<{ clientSecret: string }> {
+  async createPaymentIntent(
+    orderId: string,
+    currentUser?: UserWithRole | null,
+  ): Promise<{ clientSecret: string }> {
     const order = await this.prismaService.order.findUnique({
       where: { id: orderId },
       include: { payment: true },
@@ -23,6 +30,8 @@ export class PaymentsService {
     if (!order) {
       throw new NotFoundException(`Order ${orderId} not found`)
     }
+
+    this.validateOrderAccess(order, currentUser)
 
     if (order.status !== 'PENDING') {
       throw new BadRequestException(
@@ -75,5 +84,23 @@ export class PaymentsService {
     })
 
     return { clientSecret: stripePaymentIntent.client_secret }
+  }
+
+  private validateOrderAccess(order: { userId: string | null }, currentUser?: UserWithRole | null) {
+    if (!currentUser) {
+      throw new ForbiddenException('Authentication required to create a payment intent')
+    }
+
+    if (currentUser.role === Role.ADMIN) {
+      return
+    }
+
+    if (order.userId && order.userId === currentUser.id) {
+      return
+    }
+
+    throw new ForbiddenException(
+      'You do not have permission to create a payment intent for this order',
+    )
   }
 }

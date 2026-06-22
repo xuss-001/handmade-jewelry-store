@@ -1,5 +1,11 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common'
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common'
 import { Test, TestingModule } from '@nestjs/testing'
+import { Role } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import type Stripe from 'stripe'
 import { PrismaService } from '../prisma/prisma.service'
@@ -15,11 +21,24 @@ const ORDER_ID = 'order_test_123'
 const STRIPE_INTENT_ID = 'pi_test_abc'
 const CLIENT_SECRET = 'pi_test_abc_secret_xyz'
 
+const mockUser = {
+  id: 'user-1',
+  email: 'user@example.com',
+  role: Role.USER,
+} as const
+
+const mockAdmin = {
+  id: 'admin-1',
+  email: 'admin@example.com',
+  role: Role.ADMIN,
+} as const
+
 const buildMockOrder = (overrides: Record<string, unknown> = {}) => ({
   id: ORDER_ID,
   status: 'PENDING',
   total: new Decimal('49.98'),
   payment: null,
+  userId: mockUser.id,
   ...overrides,
 })
 
@@ -79,12 +98,12 @@ describe('PaymentsService', () => {
   })
 
   describe('createPaymentIntent', () => {
-    it('creates a Stripe PaymentIntent and saves a Payment record for a PENDING order', async () => {
+    it('creates a Stripe PaymentIntent and saves a Payment record for a PENDING order owned by the user', async () => {
       mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
       mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
       mockPrismaService.payment.create.mockResolvedValueOnce({})
 
-      const result = await paymentsService.createPaymentIntent(ORDER_ID)
+      const result = await paymentsService.createPaymentIntent(ORDER_ID, mockUser)
 
       expect(result).toEqual({ clientSecret: CLIENT_SECRET })
       // Amount in cents: $49.98 → 4998
@@ -106,6 +125,34 @@ describe('PaymentsService', () => {
       )
     })
 
+    it('allows admin to create PaymentIntent for any order', async () => {
+      const otherUserOrder = buildMockOrder({ userId: 'other-user-id' })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(otherUserOrder)
+      mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
+      mockPrismaService.payment.create.mockResolvedValueOnce({})
+
+      const result = await paymentsService.createPaymentIntent(ORDER_ID, mockAdmin)
+
+      expect(result).toEqual({ clientSecret: CLIENT_SECRET })
+    })
+
+    it('throws ForbiddenException when user tries to create PaymentIntent for another user order', async () => {
+      const otherUserOrder = buildMockOrder({ userId: 'other-user-id' })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(otherUserOrder)
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, mockUser)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
+    it('throws ForbiddenException when no authenticated user provided', async () => {
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, null)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
     it('returns existing clientSecret when a Payment record already exists', async () => {
       const orderWithPayment = buildMockOrder({ payment: { stripeId: STRIPE_INTENT_ID } })
       mockPrismaService.order.findUnique.mockResolvedValueOnce(orderWithPayment)
@@ -113,7 +160,7 @@ describe('PaymentsService', () => {
         buildMockPaymentIntent(),
       )
 
-      const result = await paymentsService.createPaymentIntent(ORDER_ID)
+      const result = await paymentsService.createPaymentIntent(ORDER_ID, mockUser)
 
       expect(result).toEqual({ clientSecret: CLIENT_SECRET })
       expect(mockStripeService.client.paymentIntents.create).not.toHaveBeenCalled()
@@ -123,13 +170,15 @@ describe('PaymentsService', () => {
     it('throws NotFoundException when the order does not exist', async () => {
       mockPrismaService.order.findUnique.mockResolvedValueOnce(null)
 
-      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(NotFoundException)
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, mockUser)).rejects.toThrow(
+        NotFoundException,
+      )
     })
 
     it('throws BadRequestException when the order status is not PENDING', async () => {
       mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder({ status: 'PAID' }))
 
-      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, mockUser)).rejects.toThrow(
         BadRequestException,
       )
     })
@@ -140,7 +189,9 @@ describe('PaymentsService', () => {
         buildMockPaymentIntent({ client_secret: null }),
       )
 
-      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(ConflictException)
+      await expect(paymentsService.createPaymentIntent(ORDER_ID, mockUser)).rejects.toThrow(
+        ConflictException,
+      )
     })
   })
 })

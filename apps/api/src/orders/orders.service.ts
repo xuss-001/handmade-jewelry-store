@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common'
+import { Role, type User } from '@prisma/client'
 import { OrderStatus, PaymentStatus, Prisma, StockType } from '@prisma/client'
 import { Decimal, InputJsonValue } from '@prisma/client/runtime/library'
 import { AnalyticsService } from '../analytics/analytics.service'
@@ -16,6 +23,8 @@ import { UpdateOrderStatusDto } from './dto/update-order-status.dto'
 import { UpdateOrderTrackingDto } from './dto/update-order-tracking.dto'
 import { UpdateProductionDto } from './dto/update-production.dto'
 import { isValidOrderStatusTransition } from './order-status.transitions'
+
+type UserWithRole = Pick<User, 'id' | 'role'>
 
 const ORDER_EXPORT_HEADERS = [
   'order_id',
@@ -252,7 +261,7 @@ export class OrdersService {
     })
   }
 
-  async findOneById(orderId: string) {
+  async findOneById(orderId: string, currentUser?: UserWithRole | null) {
     const order = await this.prismaService.order.findUnique({
       where: { id: orderId },
       include: {
@@ -266,11 +275,36 @@ export class OrdersService {
       throw new NotFoundException(`Order with id "${orderId}" not found`)
     }
 
+    this.validateOrderAccess(order, currentUser)
+
     return order
   }
 
-  async updateStatus(orderId: string, updateOrderStatusDto: UpdateOrderStatusDto) {
-    const order = await this.findOneById(orderId)
+  private validateOrderAccess(
+    order: { userId: string | null; guestEmail: string | null },
+    currentUser?: UserWithRole | null,
+  ) {
+    if (!currentUser) {
+      throw new ForbiddenException('Authentication required to access this order')
+    }
+
+    if (currentUser.role === Role.ADMIN) {
+      return
+    }
+
+    if (order.userId && order.userId === currentUser.id) {
+      return
+    }
+
+    throw new ForbiddenException('You do not have permission to access this order')
+  }
+
+  async updateStatus(
+    orderId: string,
+    updateOrderStatusDto: UpdateOrderStatusDto,
+    currentUser?: UserWithRole | null,
+  ) {
+    const order = await this.findOneById(orderId, currentUser)
 
     if (!isValidOrderStatusTransition(order.status, updateOrderStatusDto.status)) {
       throw new BadRequestException(
@@ -326,8 +360,12 @@ export class OrdersService {
     return updatedOrder
   }
 
-  async updateTracking(orderId: string, updateOrderTrackingDto: UpdateOrderTrackingDto) {
-    await this.findOneById(orderId)
+  async updateTracking(
+    orderId: string,
+    updateOrderTrackingDto: UpdateOrderTrackingDto,
+    currentUser?: UserWithRole | null,
+  ) {
+    await this.findOneById(orderId, currentUser)
 
     return this.prismaService.order.update({
       where: { id: orderId },

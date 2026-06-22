@@ -1,6 +1,6 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common'
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common'
 import { Test, TestingModule } from '@nestjs/testing'
-import { OrderStatus } from '@prisma/client'
+import { OrderStatus, Role } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { EmailService } from '../email/email.service'
@@ -14,6 +14,18 @@ import {
   subSuite as $allureSubSuite,
   severity as $allureSeverity,
 } from 'allure-js-commons'
+
+const mockUser = {
+  id: 'user-1',
+  email: 'user@example.com',
+  role: Role.USER,
+} as const
+
+const mockAdmin = {
+  id: 'admin-1',
+  email: 'admin@example.com',
+  role: Role.ADMIN,
+} as const
 
 const mockShippingAddress = {
   fullName: 'Jane Doe',
@@ -32,7 +44,7 @@ const mockOrderItem = {
 
 const mockCreatedOrder = {
   id: 'order-1',
-  userId: null,
+  userId: mockUser.id,
   status: OrderStatus.PENDING,
   subtotal: 99.98,
   shippingCost: 5.0,
@@ -240,18 +252,44 @@ describe('OrdersService', () => {
   // ── findOneById ───────────────────────────────────────────────────────────
 
   describe('findOneById()', () => {
-    it('returns the order when found', async () => {
+    it('returns the order when found and user is the owner', async () => {
       mockPrismaService.order.findUnique.mockResolvedValue(mockCreatedOrder)
 
-      const order = await ordersService.findOneById('order-1')
+      const order = await ordersService.findOneById('order-1', mockUser)
 
       expect(order.id).toBe('order-1')
+    })
+
+    it('allows admin to access any order', async () => {
+      const otherUserOrder = { ...mockCreatedOrder, userId: 'other-user-id' }
+      mockPrismaService.order.findUnique.mockResolvedValue(otherUserOrder)
+
+      const order = await ordersService.findOneById('order-1', mockAdmin)
+
+      expect(order.id).toBe('order-1')
+    })
+
+    it('throws ForbiddenException when user tries to access another user order', async () => {
+      const otherUserOrder = { ...mockCreatedOrder, userId: 'other-user-id' }
+      mockPrismaService.order.findUnique.mockResolvedValue(otherUserOrder)
+
+      await expect(ordersService.findOneById('order-1', mockUser)).rejects.toThrow(
+        ForbiddenException,
+      )
+    })
+
+    it('throws ForbiddenException when no authenticated user provided', async () => {
+      mockPrismaService.order.findUnique.mockResolvedValue(mockCreatedOrder)
+
+      await expect(ordersService.findOneById('order-1', null)).rejects.toThrow(ForbiddenException)
     })
 
     it('throws NotFoundException when order does not exist', async () => {
       mockPrismaService.order.findUnique.mockResolvedValue(null)
 
-      await expect(ordersService.findOneById('non-existent')).rejects.toThrow(NotFoundException)
+      await expect(ordersService.findOneById('non-existent', mockUser)).rejects.toThrow(
+        NotFoundException,
+      )
     })
   })
 
@@ -266,9 +304,13 @@ describe('OrdersService', () => {
         status: OrderStatus.PROCESSING,
       })
 
-      const updatedOrder = await ordersService.updateStatus('order-1', {
-        status: OrderStatus.PROCESSING,
-      })
+      const updatedOrder = await ordersService.updateStatus(
+        'order-1',
+        {
+          status: OrderStatus.PROCESSING,
+        },
+        mockAdmin,
+      )
 
       expect(updatedOrder.status).toBe(OrderStatus.PROCESSING)
     })
@@ -279,7 +321,7 @@ describe('OrdersService', () => {
 
       // SHIPPED → PAID is not an allowed transition
       await expect(
-        ordersService.updateStatus('order-1', { status: OrderStatus.PAID }),
+        ordersService.updateStatus('order-1', { status: OrderStatus.PAID }, mockAdmin),
       ).rejects.toThrow(BadRequestException)
     })
 
@@ -288,7 +330,7 @@ describe('OrdersService', () => {
       mockPrismaService.order.findUnique.mockResolvedValue(pendingOrder)
 
       try {
-        await ordersService.updateStatus('order-1', { status: OrderStatus.DELIVERED })
+        await ordersService.updateStatus('order-1', { status: OrderStatus.DELIVERED }, mockAdmin)
       } catch {
         // expected
       }
@@ -307,10 +349,14 @@ describe('OrdersService', () => {
       mockPrismaService.order.findUnique.mockResolvedValue(processingOrder)
       mockPrismaService.order.update.mockResolvedValue(shippedOrder)
 
-      await ordersService.updateStatus('order-1', {
-        status: OrderStatus.SHIPPED,
-        trackingNumber: 'TRK123456',
-      })
+      await ordersService.updateStatus(
+        'order-1',
+        {
+          status: OrderStatus.SHIPPED,
+          trackingNumber: 'TRK123456',
+        },
+        mockAdmin,
+      )
 
       expect(mockEmailService.sendShippingNotification).toHaveBeenCalledWith({
         recipientEmail: 'guest@example.com',
@@ -329,7 +375,7 @@ describe('OrdersService', () => {
       mockPrismaService.order.findUnique.mockResolvedValue(processingOrder)
       mockPrismaService.order.update.mockResolvedValue(shippedOrder)
 
-      await ordersService.updateStatus('order-1', { status: OrderStatus.SHIPPED })
+      await ordersService.updateStatus('order-1', { status: OrderStatus.SHIPPED }, mockAdmin)
 
       expect(mockEmailService.sendShippingNotification).not.toHaveBeenCalled()
     })
@@ -800,7 +846,7 @@ describe('OrdersService', () => {
 
       const result = await ordersService.findProductionQueue()
 
-      expect(result.map((order) => order.id)).toEqual(['order-soon', 'order-late'])
+      expect(result.map((order: { id: string }) => order.id)).toEqual(['order-soon', 'order-late'])
     })
   })
 

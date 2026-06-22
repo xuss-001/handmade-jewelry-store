@@ -11,9 +11,10 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common'
-import { Role } from '@prisma/client'
+import { Role, type User } from '@prisma/client'
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard'
 import { RolesGuard } from '../auth/guards/roles.guard'
+import { CurrentUser } from '../common/decorators/current-user.decorator'
 import { Roles } from '../common/decorators/roles.decorator'
 import { OrderExportQueryDto } from './dto/order-export-query.dto'
 import { OrderQueryDto } from './dto/order-query.dto'
@@ -56,14 +57,18 @@ export class AdminOrdersController {
   }
 
   @Get(':id')
-  findOne(@Param('id') orderId: string) {
-    return this.ordersService.findOneById(orderId)
+  findOne(@Param('id') orderId: string, @CurrentUser() user: User) {
+    return this.ordersService.findOneById(orderId, user)
   }
 
   @Patch(':id/status')
   @HttpCode(HttpStatus.OK)
-  updateStatus(@Param('id') orderId: string, @Body() updateOrderStatusDto: UpdateOrderStatusDto) {
-    return this.ordersService.updateStatus(orderId, updateOrderStatusDto)
+  updateStatus(
+    @Param('id') orderId: string,
+    @Body() updateOrderStatusDto: UpdateOrderStatusDto,
+    @CurrentUser() user: User,
+  ) {
+    return this.ordersService.updateStatus(orderId, updateOrderStatusDto, user)
   }
 
   @Patch(':id/tracking')
@@ -71,8 +76,9 @@ export class AdminOrdersController {
   updateTracking(
     @Param('id') orderId: string,
     @Body() updateOrderTrackingDto: UpdateOrderTrackingDto,
+    @CurrentUser() user: User,
   ) {
-    return this.ordersService.updateTracking(orderId, updateOrderTrackingDto)
+    return this.ordersService.updateTracking(orderId, updateOrderTrackingDto, user)
   }
 
   @Post(':id/refund')

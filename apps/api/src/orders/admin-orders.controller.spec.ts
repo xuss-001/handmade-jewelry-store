@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing'
-import { OrderStatus } from '@prisma/client'
+import { OrderStatus, Role, type User } from '@prisma/client'
 import { AdminOrdersController } from './admin-orders.controller'
 import { OrdersService } from './orders.service'
 import { OrderQueryDto } from './dto/order-query.dto'
@@ -8,6 +8,12 @@ import {
   subSuite as $allureSubSuite,
   severity as $allureSeverity,
 } from 'allure-js-commons'
+
+const mockAdminUser = {
+  id: 'admin-1',
+  email: 'admin@example.com',
+  role: Role.ADMIN,
+} as User
 
 const mockOrderSummary = {
   id: 'order-uuid-1',
@@ -88,16 +94,16 @@ describe('AdminOrdersController', () => {
     it('returns single order by id', async () => {
       mockOrdersService.findOneById.mockResolvedValue(mockOrderSummary)
 
-      const result = await adminOrdersController.findOne('order-uuid-1')
+      const result = await adminOrdersController.findOne('order-uuid-1', mockAdminUser)
 
       expect(result).toEqual(mockOrderSummary)
-      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-uuid-1')
+      expect(mockOrdersService.findOneById).toHaveBeenCalledWith('order-uuid-1', mockAdminUser)
     })
 
     it('propagates NotFoundException when order id does not exist', async () => {
       mockOrdersService.findOneById.mockRejectedValue(new Error('Order not found'))
 
-      await expect(adminOrdersController.findOne('nonexistent-id')).rejects.toThrow(
+      await expect(adminOrdersController.findOne('nonexistent-id', mockAdminUser)).rejects.toThrow(
         'Order not found',
       )
     })
@@ -108,14 +114,22 @@ describe('AdminOrdersController', () => {
       const updatedOrder = { ...mockOrderSummary, status: OrderStatus.PAID }
       mockOrdersService.updateStatus.mockResolvedValue(updatedOrder)
 
-      const result = await adminOrdersController.updateStatus('order-uuid-1', {
-        status: OrderStatus.PAID,
-      })
+      const result = await adminOrdersController.updateStatus(
+        'order-uuid-1',
+        {
+          status: OrderStatus.PAID,
+        },
+        mockAdminUser,
+      )
 
       expect(result).toEqual(updatedOrder)
-      expect(mockOrdersService.updateStatus).toHaveBeenCalledWith('order-uuid-1', {
-        status: OrderStatus.PAID,
-      })
+      expect(mockOrdersService.updateStatus).toHaveBeenCalledWith(
+        'order-uuid-1',
+        {
+          status: OrderStatus.PAID,
+        },
+        mockAdminUser,
+      )
     })
 
     it('propagates BadRequestException when status transition is invalid', async () => {
@@ -124,7 +138,11 @@ describe('AdminOrdersController', () => {
       )
 
       await expect(
-        adminOrdersController.updateStatus('order-uuid-1', { status: OrderStatus.PENDING }),
+        adminOrdersController.updateStatus(
+          'order-uuid-1',
+          { status: OrderStatus.PENDING },
+          mockAdminUser,
+        ),
       ).rejects.toThrow('Invalid status transition')
     })
   })
@@ -138,26 +156,38 @@ describe('AdminOrdersController', () => {
       }
       mockOrdersService.updateTracking.mockResolvedValue(updatedOrder)
 
-      const result = await adminOrdersController.updateTracking('order-uuid-1', {
-        trackingNumber: '9400111899223481750000',
-        shippingCarrier: 'USPS',
-      })
+      const result = await adminOrdersController.updateTracking(
+        'order-uuid-1',
+        {
+          trackingNumber: '9400111899223481750000',
+          shippingCarrier: 'USPS',
+        },
+        mockAdminUser,
+      )
 
       expect(result).toEqual(updatedOrder)
-      expect(mockOrdersService.updateTracking).toHaveBeenCalledWith('order-uuid-1', {
-        trackingNumber: '9400111899223481750000',
-        shippingCarrier: 'USPS',
-      })
+      expect(mockOrdersService.updateTracking).toHaveBeenCalledWith(
+        'order-uuid-1',
+        {
+          trackingNumber: '9400111899223481750000',
+          shippingCarrier: 'USPS',
+        },
+        mockAdminUser,
+      )
     })
 
     it('propagates error when order does not exist', async () => {
       mockOrdersService.updateTracking.mockRejectedValue(new Error('Order not found'))
 
       await expect(
-        adminOrdersController.updateTracking('nonexistent-id', {
-          trackingNumber: 'ABC123',
-          shippingCarrier: 'FedEx',
-        }),
+        adminOrdersController.updateTracking(
+          'nonexistent-id',
+          {
+            trackingNumber: 'ABC123',
+            shippingCarrier: 'FedEx',
+          },
+          mockAdminUser,
+        ),
       ).rejects.toThrow('Order not found')
     })
   })
