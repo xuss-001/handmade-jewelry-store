@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 
 @Injectable()
@@ -15,6 +16,7 @@ export class PaymentsService {
   constructor(
     private readonly prismaService: PrismaService,
     private readonly stripeService: StripeService,
+    private readonly siteSettingsService: SiteSettingsService,
   ) {}
 
   async createPaymentIntent(orderId: string): Promise<{ clientSecret: string }> {
@@ -130,6 +132,8 @@ export class PaymentsService {
     }
 
     const amountInCents = Math.round(verifiedTotal * 100)
+    const siteSettings = await this.siteSettingsService.getSettings()
+    const currency = (siteSettings.currency ?? 'usd').toLowerCase()
 
     // Enable BNPL alongside cards. Stripe filters server-side by region /
     // currency / amount eligibility; both must also be enabled in the
@@ -140,7 +144,7 @@ export class PaymentsService {
     const stripePaymentIntent = await this.stripeService.client.paymentIntents.create(
       {
         amount: amountInCents,
-        currency: 'usd',
+        currency,
         payment_method_types: paymentMethodTypes,
         metadata: { orderId },
       },

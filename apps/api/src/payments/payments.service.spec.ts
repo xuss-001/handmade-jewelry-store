@@ -4,6 +4,7 @@ import { ProductStatus, StockType } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import type Stripe from 'stripe'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 import { PaymentsService } from './payments.service'
 import {
@@ -64,6 +65,7 @@ describe('PaymentsService', () => {
       }
     }
   }
+  let mockSiteSettingsService: { getSettings: jest.Mock }
 
   beforeEach(async () => {
     mockPrismaService = {
@@ -81,6 +83,12 @@ describe('PaymentsService', () => {
       },
     }
 
+    mockSiteSettingsService = {
+      getSettings: jest
+        .fn()
+        .mockResolvedValue({ currency: 'usd', freeShippingThresholdCents: 5000 }),
+    }
+
     mockPrismaService.product.findMany.mockResolvedValue([
       {
         id: 'prod-1',
@@ -95,6 +103,7 @@ describe('PaymentsService', () => {
         PaymentsService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StripeService, useValue: mockStripeService },
+        { provide: SiteSettingsService, useValue: mockSiteSettingsService },
       ],
     }).compile()
 
@@ -220,6 +229,21 @@ describe('PaymentsService', () => {
       expect(mockStripeService.client.paymentIntents.create).toHaveBeenCalledWith(
         expect.objectContaining({
           amount: 4598,
+        }),
+      )
+    })
+
+    it('uses the currency from site settings instead of hardcoded usd', async () => {
+      mockSiteSettingsService.getSettings.mockResolvedValueOnce({ currency: 'eur' })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
+      mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
+      mockPrismaService.payment.create.mockResolvedValueOnce({})
+
+      await paymentsService.createPaymentIntent(ORDER_ID)
+
+      expect(mockStripeService.client.paymentIntents.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          currency: 'eur',
         }),
       )
     })

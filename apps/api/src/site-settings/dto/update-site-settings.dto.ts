@@ -87,4 +87,9 @@ export class UpdateSiteSettingsDto {
   @IsInt()
   @Min(0)
   freeShippingThresholdCents?: number
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(3)
+  currency?: string
 }

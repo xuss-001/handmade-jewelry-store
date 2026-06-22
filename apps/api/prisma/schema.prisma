@@ -387,6 +387,9 @@ model SiteSettings {
   estimatedDeliveryMaxDays   Int @default(7)
   freeShippingThresholdCents Int @default(0)
 
+  // Payment
+  currency String @default("usd")
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
