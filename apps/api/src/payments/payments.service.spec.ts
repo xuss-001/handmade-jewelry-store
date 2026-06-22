@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common'
 import { Test, TestingModule } from '@nestjs/testing'
+import { ProductStatus, StockType } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import type Stripe from 'stripe'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 import { PaymentsService } from './payments.service'
 import {
@@ -18,8 +20,19 @@ const CLIENT_SECRET = 'pi_test_abc_secret_xyz'
 const buildMockOrder = (overrides: Record<string, unknown> = {}) => ({
   id: ORDER_ID,
   status: 'PENDING',
-  total: new Decimal('49.98'),
+  total: new Decimal('55.98'),
+  subtotal: new Decimal('49.99'),
+  shippingCost: new Decimal('5.99'),
+  loyaltyPointsUsed: 0,
   payment: null,
+  items: [
+    {
+      id: 'item-1',
+      productId: 'prod-1',
+      quantity: 1,
+      price: new Decimal('49.99'),
+    },
+  ],
   ...overrides,
 })
 
@@ -29,6 +42,12 @@ const buildMockPaymentIntent = (overrides: Partial<Stripe.PaymentIntent> = {}) =
     client_secret: CLIENT_SECRET,
     ...overrides,
   }) as Stripe.PaymentIntent
+
+const buildMockSiteSettingsService = () => ({
+  getSettings: jest.fn().mockResolvedValue({
+    freeShippingThresholdCents: 5000,
+  }),
+})
 
 beforeEach(async () => {
   if (!process.env.CI) return
@@ -42,6 +61,7 @@ describe('PaymentsService', () => {
   let mockPrismaService: {
     order: { findUnique: jest.Mock }
     payment: { create: jest.Mock }
+    product: { findMany: jest.Mock }
   }
   let mockStripeService: {
     client: {
@@ -51,11 +71,13 @@ describe('PaymentsService', () => {
       }
     }
   }
+  let mockSiteSettingsService: ReturnType<typeof buildMockSiteSettingsService>
 
   beforeEach(async () => {
     mockPrismaService = {
       order: { findUnique: jest.fn() },
       payment: { create: jest.fn() },
+      product: { findMany: jest.fn() },
     }
 
     mockStripeService = {
@@ -67,11 +89,23 @@ describe('PaymentsService', () => {
       },
     }
 
+    mockSiteSettingsService = buildMockSiteSettingsService()
+
+    mockPrismaService.product.findMany.mockResolvedValue([
+      {
+        id: 'prod-1',
+        price: new Decimal('49.99'),
+        status: ProductStatus.ACTIVE,
+        stockType: StockType.IN_STOCK,
+      },
+    ])
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         PaymentsService,
         { provide: PrismaService, useValue: mockPrismaService },
         { provide: StripeService, useValue: mockStripeService },
+        { provide: SiteSettingsService, useValue: mockSiteSettingsService },
       ],
     }).compile()
 
@@ -87,12 +121,9 @@ describe('PaymentsService', () => {
       const result = await paymentsService.createPaymentIntent(ORDER_ID)
 
       expect(result).toEqual({ clientSecret: CLIENT_SECRET })
-      // Amount in cents: $49.98 → 4998
-      // Klarna + Afterpay enabled alongside card; Stripe filters by
-      // region/amount/currency, so adding them is safe even when not eligible.
       expect(mockStripeService.client.paymentIntents.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          amount: 4998,
+          amount: 5598,
           currency: 'usd',
           payment_method_types: ['card', 'klarna', 'afterpay_clearpay'],
           metadata: { orderId: ORDER_ID },
@@ -101,7 +132,11 @@ describe('PaymentsService', () => {
       )
       expect(mockPrismaService.payment.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ orderId: ORDER_ID, stripeId: STRIPE_INTENT_ID }),
+          data: expect.objectContaining({
+            orderId: ORDER_ID,
+            stripeId: STRIPE_INTENT_ID,
+            amount: 55.98,
+          }),
         }),
       )
     })
@@ -141,6 +176,63 @@ describe('PaymentsService', () => {
       )
 
       await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(ConflictException)
+    })
+
+    it('rejects payment when product prices have changed since order creation', async () => {
+      mockPrismaService.product.findMany.mockResolvedValueOnce([
+        {
+          id: 'prod-1',
+          price: new Decimal('59.99'),
+          status: ProductStatus.ACTIVE,
+          stockType: StockType.IN_STOCK,
+        },
+      ])
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(
+        /pricing information has changed/i,
+      )
+    })
+
+    it('rejects payment when products are no longer active', async () => {
+      mockPrismaService.product.findMany.mockResolvedValueOnce([])
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(buildMockOrder())
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(
+        /no longer available/i,
+      )
+    })
+
+    it('rejects payment when order total does not match verified calculation', async () => {
+      const tamperedOrder = buildMockOrder({
+        total: new Decimal('1.00'),
+      })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(tamperedOrder)
+
+      await expect(paymentsService.createPaymentIntent(ORDER_ID)).rejects.toThrow(
+        /order total mismatch/i,
+      )
+    })
+
+    it('verifies amount correctly with loyalty points redemption', async () => {
+      const orderWithLoyalty = buildMockOrder({
+        subtotal: new Decimal('49.99'),
+        shippingCost: new Decimal('5.99'),
+        total: new Decimal('45.98'),
+        loyaltyPointsUsed: 1000,
+      })
+      mockPrismaService.order.findUnique.mockResolvedValueOnce(orderWithLoyalty)
+      mockStripeService.client.paymentIntents.create.mockResolvedValueOnce(buildMockPaymentIntent())
+      mockPrismaService.payment.create.mockResolvedValueOnce({})
+
+      const result = await paymentsService.createPaymentIntent(ORDER_ID)
+
+      expect(result).toEqual({ clientSecret: CLIENT_SECRET })
+      expect(mockStripeService.client.paymentIntents.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          amount: 4598,
+        }),
+      )
     })
   })
 })

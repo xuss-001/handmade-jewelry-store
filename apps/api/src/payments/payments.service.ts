@@ -2,22 +2,27 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name)
+
   constructor(
     private readonly prismaService: PrismaService,
     private readonly stripeService: StripeService,
+    private readonly siteSettingsService: SiteSettingsService,
   ) {}
 
   async createPaymentIntent(orderId: string): Promise<{ clientSecret: string }> {
     const order = await this.prismaService.order.findUnique({
       where: { id: orderId },
-      include: { payment: true },
+      include: { payment: true, items: true },
     })
 
     if (!order) {
@@ -43,7 +48,65 @@ export class PaymentsService {
       return { clientSecret: existingIntent.client_secret }
     }
 
-    const amountInCents = Math.round(Number(order.total) * 100)
+    const productIds = order.items
+      .map((item) => item.productId)
+      .filter((id): id is string => id !== null)
+    const products = await this.prismaService.product.findMany({
+      where: { id: { in: productIds }, status: 'ACTIVE' },
+      select: { id: true, price: true },
+    })
+
+    if (products.length !== productIds.length) {
+      this.logger.error(
+        `Payment intent creation failed — one or more products for order ${orderId} are no longer active`,
+      )
+      throw new BadRequestException(
+        'One or more items in your order are no longer available. Please start over.',
+      )
+    }
+
+    const productMap = new Map(products.map((p) => [p.id, p]))
+    let verifiedSubtotal = 0
+    for (const item of order.items) {
+      if (!item.productId) continue
+      const product = productMap.get(item.productId)
+      if (!product) continue
+      const correctPrice = Number(product.price)
+      if (Math.abs(Number(item.price) - correctPrice) > 0.01) {
+        this.logger.error(
+          `Price mismatch at payment — product ${item.productId}: stored $${Number(item.price).toFixed(2)}, current $${correctPrice.toFixed(2)}`,
+        )
+        throw new BadRequestException(
+          'Pricing information has changed. Please refresh and try again.',
+        )
+      }
+      verifiedSubtotal += correctPrice * item.quantity
+    }
+
+    verifiedSubtotal = Number(verifiedSubtotal.toFixed(2))
+    const siteSettings = await this.siteSettingsService.getSettings()
+    const freeShippingThreshold = siteSettings.freeShippingThresholdCents / 100
+
+    let verifiedShippingCost = Number(order.shippingCost)
+    if (verifiedShippingCost === 0 && verifiedSubtotal < freeShippingThreshold) {
+      this.logger.warn(
+        `Payment shipping verification — free shipping claimed but subtotal $${verifiedSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}`,
+      )
+      verifiedShippingCost = 5.99
+    }
+
+    const verifiedTotalPreLoyalty = Number((verifiedSubtotal + verifiedShippingCost).toFixed(2))
+    const loyaltyDiscount = order.loyaltyPointsUsed / 100
+    const verifiedTotal = Number(Math.max(0, verifiedTotalPreLoyalty - loyaltyDiscount).toFixed(2))
+
+    if (Math.abs(verifiedTotal - Number(order.total)) > 0.01) {
+      this.logger.error(
+        `Order total verification failed at payment — stored $${Number(order.total).toFixed(2)}, verified $${verifiedTotal.toFixed(2)}`,
+      )
+      throw new BadRequestException('Order total mismatch detected. Please refresh and try again.')
+    }
+
+    const amountInCents = Math.round(verifiedTotal * 100)
 
     // Enable BNPL alongside cards. Stripe filters server-side by region /
     // currency / amount eligibility; both must also be enabled in the
@@ -69,7 +132,7 @@ export class PaymentsService {
       data: {
         orderId,
         stripeId: stripePaymentIntent.id,
-        amount: order.total,
+        amount: verifiedTotal,
         status: 'PENDING',
       },
     })

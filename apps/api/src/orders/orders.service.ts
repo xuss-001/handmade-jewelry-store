@@ -6,6 +6,7 @@ import { buildCsvDocument } from '../common/csv/csv-formatter'
 import { EmailService } from '../email/email.service'
 import { LoyaltyService } from '../loyalty/loyalty.service'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 import { CreateOrderDto } from './dto/create-order.dto'
 import { OrderExportQueryDto } from './dto/order-export-query.dto'
@@ -78,6 +79,7 @@ export class OrdersService {
     private readonly stripeService: StripeService,
     private readonly analyticsService: AnalyticsService,
     private readonly loyaltyService: LoyaltyService,
+    private readonly siteSettingsService: SiteSettingsService,
   ) {}
 
   async create(createOrderDto: CreateOrderDto) {
@@ -86,24 +88,100 @@ export class OrdersService {
       shippingAddress,
       userId,
       guestEmail,
-      subtotal,
-      shippingCost,
-      total,
+      subtotal: clientSubtotal,
+      shippingCost: clientShippingCost,
+      total: clientTotal,
       loyaltyPointsToRedeem,
       source,
     } = createOrderDto
 
-    // Re-verify the client's loyaltyPointsToRedeem against the real balance
-    // and the per-order cap (50% of subtotal); recalculate `total` server-side.
+    const productIds = items.map((item) => item.productId)
+    const products = await this.prismaService.product.findMany({
+      where: { id: { in: productIds }, status: 'ACTIVE' },
+      select: { id: true, price: true, stock: true, stockType: true },
+    })
+
+    if (products.length !== productIds.length) {
+      const foundIds = new Set(products.map((p) => p.id))
+      const missingIds = productIds.filter((id) => !foundIds.has(id))
+      throw new BadRequestException(
+        `One or more products are unavailable or no longer exist: ${missingIds.join(', ')}`,
+      )
+    }
+
+    const productMap = new Map(products.map((p) => [p.id, p]))
+    let serverSubtotal = 0
+    const validatedItems = items.map((item) => {
+      const product = productMap.get(item.productId)
+      if (!product) {
+        throw new BadRequestException(`Product ${item.productId} not found`)
+      }
+      if (product.stockType !== 'MADE_TO_ORDER' && product.stock < item.quantity) {
+        throw new BadRequestException(
+          `Product ${item.productId} is out of stock or has insufficient inventory`,
+        )
+      }
+      const correctPrice = Number(product.price)
+      if (Math.abs(item.price - correctPrice) > 0.01) {
+        this.logger.warn(
+          `Price tampering detected — product ${item.productId}: client sent $${item.price.toFixed(2)}, actual price $${correctPrice.toFixed(2)}`,
+        )
+        throw new BadRequestException(
+          `Order contains items with incorrect pricing. Please refresh and try again.`,
+        )
+      }
+      serverSubtotal += correctPrice * item.quantity
+      return {
+        ...item,
+        price: correctPrice,
+      }
+    })
+
+    serverSubtotal = Number(serverSubtotal.toFixed(2))
+    if (Math.abs(serverSubtotal - clientSubtotal) > 0.01) {
+      this.logger.warn(
+        `Subtotal mismatch — client sent $${clientSubtotal.toFixed(2)}, server calculated $${serverSubtotal.toFixed(2)}`,
+      )
+      throw new BadRequestException(
+        'Order pricing is incorrect. Please refresh your cart and try again.',
+      )
+    }
+
+    const siteSettings = await this.siteSettingsService.getSettings()
+    const freeShippingThreshold = siteSettings.freeShippingThresholdCents / 100
+    const validShippingCosts = [5.99, 12.99, 0]
+    if (!validShippingCosts.some((c) => Math.abs(c - clientShippingCost) < 0.01)) {
+      this.logger.warn(`Invalid shipping cost — client sent $${clientShippingCost.toFixed(2)}`)
+      throw new BadRequestException('Invalid shipping cost selected.')
+    }
+
+    let serverShippingCost = clientShippingCost
+    if (Math.abs(clientShippingCost) < 0.01 && serverSubtotal < freeShippingThreshold) {
+      this.logger.warn(
+        `Free shipping claimed but subtotal $${serverSubtotal.toFixed(2)} below threshold $${freeShippingThreshold.toFixed(2)}`,
+      )
+      serverShippingCost = 5.99
+    }
+
+    if (
+      Math.abs(serverSubtotal + serverShippingCost - clientTotal) > 0.01 &&
+      !loyaltyPointsToRedeem
+    ) {
+      this.logger.warn(
+        `Total mismatch without loyalty — subtotal $${serverSubtotal.toFixed(2)} + shipping $${serverShippingCost.toFixed(2)} = $${(serverSubtotal + serverShippingCost).toFixed(2)}, client sent $${clientTotal.toFixed(2)}`,
+      )
+      throw new BadRequestException('Order total is incorrect. Please refresh and try again.')
+    }
+
     let pointsToRedeem = 0
-    let adjustedTotal = total
+    let serverTotal = serverSubtotal + serverShippingCost
     if (userId && loyaltyPointsToRedeem && loyaltyPointsToRedeem > 0) {
       const { balance } = await this.loyaltyService.getBalance(userId)
-      const maxRedeemable = Math.floor(subtotal * 100 * 0.5)
+      const maxRedeemable = Math.floor(serverSubtotal * 100 * 0.5)
       pointsToRedeem = Math.min(loyaltyPointsToRedeem, balance, maxRedeemable)
       if (pointsToRedeem > 0) {
         const redemptionUsd = pointsToRedeem / 100
-        adjustedTotal = Math.max(0, Number((total - redemptionUsd).toFixed(2)))
+        serverTotal = Math.max(0, Number((serverTotal - redemptionUsd).toFixed(2)))
       }
     }
 
@@ -113,15 +191,15 @@ export class OrdersService {
           data: {
             userId: userId ?? null,
             guestEmail: guestEmail ?? null,
-            subtotal,
-            shippingCost,
-            total: adjustedTotal,
+            subtotal: serverSubtotal,
+            shippingCost: serverShippingCost,
+            total: serverTotal,
             loyaltyPointsUsed: pointsToRedeem,
             shippingAddress: shippingAddress as unknown as InputJsonValue,
             source: source ?? 'web',
             status: OrderStatus.PENDING,
             items: {
-              create: items.map((orderItem) => ({
+              create: validatedItems.map((orderItem) => ({
                 productId: orderItem.productId,
                 quantity: orderItem.quantity,
                 price: orderItem.price,
@@ -148,6 +226,18 @@ export class OrdersService {
             orderId: created.id,
             points: pointsToRedeem,
           })
+        }
+
+        if (source !== 'admin') {
+          for (const item of items) {
+            const product = productMap.get(item.productId)
+            if (product && product.stockType !== 'MADE_TO_ORDER') {
+              await tx.product.update({
+                where: { id: item.productId },
+                data: { stock: { decrement: item.quantity } },
+              })
+            }
+          }
         }
 
         return created

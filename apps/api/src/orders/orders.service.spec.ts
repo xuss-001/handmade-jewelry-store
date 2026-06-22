@@ -1,11 +1,12 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common'
 import { Test, TestingModule } from '@nestjs/testing'
-import { OrderStatus } from '@prisma/client'
+import { OrderStatus, ProductStatus, StockType } from '@prisma/client'
 import { Decimal } from '@prisma/client/runtime/library'
 import { AnalyticsService } from '../analytics/analytics.service'
 import { EmailService } from '../email/email.service'
 import { LoyaltyService } from '../loyalty/loyalty.service'
 import { PrismaService } from '../prisma/prisma.service'
+import { SiteSettingsService } from '../site-settings/site-settings.service'
 import { StripeService } from '../stripe/stripe.service'
 import { CreateOrderDto } from './dto/create-order.dto'
 import { OrdersService } from './orders.service'
@@ -25,7 +26,7 @@ const mockShippingAddress = {
 
 const mockOrderItem = {
   productId: 'prod-1',
-  quantity: 2,
+  quantity: 1,
   price: 49.99,
   productSnapshot: { title: 'Silver Ring', slug: 'silver-ring' },
 }
@@ -34,9 +35,9 @@ const mockCreatedOrder = {
   id: 'order-1',
   userId: null,
   status: OrderStatus.PENDING,
-  subtotal: 99.98,
-  shippingCost: 5.0,
-  total: 104.98,
+  subtotal: 49.99,
+  shippingCost: 5.99,
+  total: 55.98,
   shippingAddress: mockShippingAddress,
   source: 'web',
   items: [{ id: 'item-1', ...mockOrderItem, orderId: 'order-1' }],
@@ -60,9 +61,19 @@ const mockPrismaService = {
   payment: {
     update: jest.fn(),
   },
+  product: {
+    findMany: jest.fn(),
+    update: jest.fn(),
+  },
   $transaction: jest.fn(
     (callback: TransactionCallback): Promise<unknown> => callback(mockPrismaService),
   ),
+}
+
+const mockSiteSettingsService = {
+  getSettings: jest.fn().mockResolvedValue({
+    freeShippingThresholdCents: 5000,
+  }),
 }
 
 const mockEmailService = {
@@ -106,6 +117,7 @@ describe('OrdersService', () => {
         { provide: StripeService, useValue: mockStripeService },
         { provide: AnalyticsService, useValue: mockAnalyticsService },
         { provide: LoyaltyService, useValue: mockLoyaltyService },
+        { provide: SiteSettingsService, useValue: mockSiteSettingsService },
       ],
     }).compile()
 
@@ -117,15 +129,27 @@ describe('OrdersService', () => {
   // ── create ────────────────────────────────────────────────────────────────
 
   describe('create()', () => {
+    beforeEach(() => {
+      mockPrismaService.product.findMany.mockResolvedValue([
+        {
+          id: 'prod-1',
+          price: new Decimal('49.99'),
+          stock: 10,
+          stockType: StockType.IN_STOCK,
+          status: ProductStatus.ACTIVE,
+        },
+      ])
+    })
+
     it('creates an order with PENDING status and status history entry', async () => {
       mockPrismaService.order.create.mockResolvedValue(mockCreatedOrder)
 
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
-        subtotal: 99.98,
-        shippingCost: 5.0,
-        total: 104.98,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.98,
       }
 
       const order = (await ordersService.create(
@@ -143,9 +167,9 @@ describe('OrdersService', () => {
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
-        subtotal: 99.98,
-        shippingCost: 5.0,
-        total: 104.98,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.98,
       }
 
       const order = await ordersService.create(createOrderDto)
@@ -168,9 +192,9 @@ describe('OrdersService', () => {
       const createOrderDto: CreateOrderDto = {
         items: [mockOrderItem],
         shippingAddress: mockShippingAddress,
-        subtotal: 99.98,
-        shippingCost: 5.0,
-        total: 104.98,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.98,
         guestEmail: 'guest@example.com',
       }
 
@@ -179,6 +203,167 @@ describe('OrdersService', () => {
       expect(mockPrismaService.order.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ guestEmail: 'guest@example.com' }),
+        }),
+      )
+    })
+
+    it('rejects orders with tampered item prices', async () => {
+      const tamperedOrderItem = {
+        ...mockOrderItem,
+        price: 1.0,
+      }
+
+      const createOrderDto: CreateOrderDto = {
+        items: [tamperedOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 1.0,
+        shippingCost: 5.99,
+        total: 6.99,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/incorrect pricing/i)
+    })
+
+    it('rejects orders with incorrect subtotal', async () => {
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 25.0,
+        shippingCost: 5.99,
+        total: 30.99,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/pricing is incorrect/i)
+    })
+
+    it('rejects orders with invalid shipping cost', async () => {
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 0.99,
+        total: 50.98,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/invalid shipping cost/i)
+    })
+
+    it('rejects orders with incorrect total without loyalty points', async () => {
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 49.99,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/total is incorrect/i)
+    })
+
+    it('rejects orders with out-of-stock items', async () => {
+      mockPrismaService.product.findMany.mockResolvedValueOnce([
+        {
+          id: 'prod-1',
+          price: new Decimal('49.99'),
+          stock: 0,
+          stockType: StockType.IN_STOCK,
+          status: ProductStatus.ACTIVE,
+        },
+      ])
+
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.98,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(/out of stock/i)
+    })
+
+    it('rejects orders referencing non-existent products', async () => {
+      mockPrismaService.product.findMany.mockResolvedValueOnce([])
+
+      const createOrderDto: CreateOrderDto = {
+        items: [mockOrderItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 5.99,
+        total: 55.98,
+      }
+
+      await expect(ordersService.create(createOrderDto)).rejects.toThrow(
+        /unavailable or no longer exist/i,
+      )
+    })
+
+    it('applies free shipping when subtotal meets threshold', async () => {
+      const freeShippingItem = {
+        ...mockOrderItem,
+        price: 60.0,
+        quantity: 1,
+      }
+      mockPrismaService.product.findMany.mockResolvedValueOnce([
+        {
+          id: 'prod-1',
+          price: new Decimal('60.00'),
+          stock: 10,
+          stockType: StockType.IN_STOCK,
+          status: ProductStatus.ACTIVE,
+        },
+      ])
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        subtotal: 60.0,
+        shippingCost: 0,
+        total: 60.0,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        items: [freeShippingItem],
+        shippingAddress: mockShippingAddress,
+        subtotal: 60.0,
+        shippingCost: 0,
+        total: 60.0,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            subtotal: 60.0,
+            shippingCost: 0,
+            total: 60.0,
+          }),
+        }),
+      )
+    })
+
+    it('uses server-calculated shipping cost when client claims free shipping below threshold', async () => {
+      mockPrismaService.order.create.mockResolvedValue({
+        ...mockCreatedOrder,
+        subtotal: 49.98,
+        shippingCost: 5.99,
+        total: 55.97,
+      })
+
+      const createOrderDto: CreateOrderDto = {
+        items: [{ ...mockOrderItem, quantity: 1, price: 49.99 }],
+        shippingAddress: mockShippingAddress,
+        subtotal: 49.99,
+        shippingCost: 0,
+        total: 49.99,
+      }
+
+      await ordersService.create(createOrderDto)
+
+      expect(mockPrismaService.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            shippingCost: 5.99,
+          }),
         }),
       )
     })
